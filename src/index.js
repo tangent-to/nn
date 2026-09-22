@@ -1,9 +1,44 @@
 /**
  * @tangent.to/nn - neural networks on the tangent tape.
  *
- * Nothing is implemented yet. The package exists so that its design note,
- * docs/DESIGN-0.1.md, has a home and a review trail, and so that grad 0.3 and
- * opt 0.2 can be developed against a named consumer. The order of work is in
- * that note, section 8.
+ * A functional layer API traced into a graph, differentiated by
+ * @tangent.to/grad, trained with @tangent.to/opt's update rules, seeded by
+ * @tangent.to/proba, with likelihood losses over proba's densities. See
+ * docs/DESIGN-0.1.md.
+ *
+ * @example
+ * import nn from '@tangent.to/nn';
+ * const x = nn.input(4);
+ * const h = nn.dense(8, { activation: 'relu' })(x);
+ * const model = nn.model(x, nn.dense(1)(h), { loss: 'mse', seed: 1 });
+ * await model.fit(X, y, { optimizer: 'lbfgs' });
+ * model.predict(Xnew);
  */
+
 export const version = '0.1.0';
+export { Tensor, Layer, input } from './graph.js';
+export { dense, activations } from './layers/dense.js';
+export { concat, slice, add, lambda } from './layers/structural.js';
+export { dropout, concreteDropout } from './layers/dropout.js';
+export { Model, model } from './model.js';
+export { fromJSON, registerLambda } from './serialize.js';
+export { ensemble } from './ensemble.js';
+export { checkGradients } from './check.js';
+export * as losses from './losses.js';
+export * as callbacks from './callbacks.js';
+
+import { Tensor, Layer, input } from './graph.js';
+import { dense, activations } from './layers/dense.js';
+import { concat, slice, add, lambda } from './layers/structural.js';
+import { dropout, concreteDropout } from './layers/dropout.js';
+import { Model, model } from './model.js';
+import { fromJSON, registerLambda } from './serialize.js';
+import { ensemble } from './ensemble.js';
+import { checkGradients } from './check.js';
+import * as losses from './losses.js';
+import * as callbacks from './callbacks.js';
+
+export default {
+  version, Tensor, Layer, input, dense, activations, concat, slice, add, lambda, dropout, concreteDropout,
+  Model, model, fromJSON, registerLambda, ensemble, checkGradients, losses, callbacks,
+};

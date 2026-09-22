@@ -1,0 +1,62 @@
+/**
+ * Epoch callbacks. Each is an object with `onEpochEnd(epoch, logs, ctx)`,
+ * where `logs` carries `loss`, `valLoss` when there is validation data, and
+ * one key per metric, and `ctx` is `{ model, optimizerOptions, stop }`.
+ */
+
+/**
+ * Stop when the monitored quantity has not improved by `minDelta` for
+ * `patience` epochs, and put the best weights back unless told otherwise.
+ * The monitored quantity is `valLoss` when there is validation data, else
+ * `loss`, or the `monitor` key named.
+ */
+export function earlyStopping({ patience = 10, minDelta = 0, restoreBest = true, monitor } = {}) {
+  let best = Infinity;
+  let bestParams = null;
+  let wait = 0;
+  return {
+    onEpochEnd(epoch, logs, ctx) {
+      const key = monitor ?? (logs.valLoss !== undefined ? 'valLoss' : 'loss');
+      const v = logs[key];
+      if (v === undefined) return;
+      if (v < best - minDelta) {
+        best = v;
+        wait = 0;
+        if (restoreBest) bestParams = ctx.model.getParams();
+      } else if (++wait >= patience) {
+        ctx.stop(`early stopping at epoch ${epoch}: no improvement in ${key} for ${patience} epochs`);
+      }
+    },
+    onTrainEnd(ctx) {
+      if (restoreBest && bestParams) ctx.model.setParams(bestParams);
+    },
+    best: () => best,
+  };
+}
+
+/** A learning-rate schedule: `fn(epoch, currentRate) => rate`, read by the next step. */
+export function learningRateScheduler(fn) {
+  return {
+    onEpochEnd(epoch, _logs, ctx) {
+      ctx.optimizerOptions.learningRate = fn(epoch + 1, ctx.optimizerOptions.learningRate);
+    },
+  };
+}
+
+/** Keep the parameters of the best epoch by `monitor` (default `valLoss`, else `loss`). */
+export function modelCheckpoint({ monitor } = {}) {
+  let best = Infinity;
+  let params = null;
+  let epoch = -1;
+  return {
+    onEpochEnd(e, logs, ctx) {
+      const key = monitor ?? (logs.valLoss !== undefined ? 'valLoss' : 'loss');
+      if (logs[key] !== undefined && logs[key] < best) {
+        best = logs[key];
+        params = ctx.model.getParams();
+        epoch = e;
+      }
+    },
+    getBest: () => ({ metric: best, params, epoch }),
+  };
+}

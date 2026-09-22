@@ -8,5 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- The package, its design note (`docs/DESIGN-0.1.md`) and the review of it.
-  No public API yet.
+- The package: symbolic tensors and layers (`input`, `dense`, `concat`,
+  `slice`, `add`, `lambda`, `dropout`, `concreteDropout`), `model` with
+  `fit`, `predict`, `predictGradient`, `evaluate`, `clone`, `getParams`,
+  `setParams`, `summary`, `toJSON` and `fromJSON`; `ensemble`;
+  `checkGradients`; the losses `mse`, `mae`, `huber`, `gaussianNLL`,
+  `studentTNLL`, `poissonNLL`, `binaryCrossEntropy`; the callbacks
+  `earlyStopping`, `learningRateScheduler`, `modelCheckpoint`. The design
+  note is `docs/DESIGN-0.1.md`.
+- Requires `@tangent.to/grad` 0.3.1 (matrix `concat` along an axis),
+  `@tangent.to/opt` 0.2 and `@tangent.to/proba` 0.2.

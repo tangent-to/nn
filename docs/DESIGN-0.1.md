@@ -4,9 +4,13 @@
 branches, dropout and concrete dropout, trained by the suite's optimizers,
 exportable as one JSON file, and no hand-written backward pass.*
 
-Status: proposal, reviewed. This note began as a design for a `ds.ml.nn`
-module; section 3 records why it became a package, section 10 the review of
-the first draft and what it changed.
+Status: implemented through step 7 of section 8 (grad 0.3, opt 0.2, proba
+0.2 and mc 0.11 released; the nn 0.1 core, dropout, concrete dropout,
+ensembles, losses, callbacks and serialization written and tested). One
+deviation: `concat` on matrices went into grad as 0.3.1 rather than waiting
+for 0.4, since a branch cannot be joined without it. This note began as a
+design for a `ds.ml.nn` module; section 3 records why it became a package,
+section 10 the review of the first draft and what it changed.
 
 ## 1. The gap
 

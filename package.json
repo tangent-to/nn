@@ -52,9 +52,9 @@
     "node": ">=18.0.0"
   },
   "dependencies": {
-    "@tangent.to/grad": "^0.2.0",
-    "@tangent.to/opt": "^0.1.2",
-    "@tangent.to/proba": "^0.1.0"
+    "@tangent.to/grad": "^0.3.1",
+    "@tangent.to/opt": "^0.2.0",
+    "@tangent.to/proba": "^0.2.1"
   },
   "devDependencies": {
     "esbuild": "^0.25.11",

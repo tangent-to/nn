@@ -1,0 +1,60 @@
+import { add, exp, log, matmul, minimum, mul, relu, sigmoid, sub, tanh } from '@tangent.to/grad';
+import { Layer, callable } from '../graph.js';
+
+/**
+ * Activations, as expressions. `relu`, `tanh` and `sigmoid` are grad kernels;
+ * the rest are written in them and cost a few nodes each.
+ */
+export const activations = {
+  linear: (x) => x,
+  relu,
+  tanh,
+  sigmoid,
+  softplus: (x) => log(add(1, exp(x))),
+  // relu(x) + (exp(min(x, 0)) - 1) clipped at 0: the negative arm of elu.
+  elu: (x) => add(relu(x), minimum(sub(exp(minimum(x, 0)), 1), 0)),
+  // The tanh approximation, as PyTorch's 'tanh' gelu.
+  gelu: (x) => mul(0.5, x, add(1, tanh(mul(0.7978845608028654, add(x, mul(0.044715, mul(x, x, x))))))),
+};
+
+/**
+ * A fully connected layer: `activation(X · W + b)`.
+ *
+ * Glorot-uniform weights by default, He-uniform when the activation is relu
+ * (where Glorot halves the signal at every layer), zero biases.
+ */
+export class Dense extends Layer {
+  constructor(units, config = {}) {
+    const { activation = 'linear', useBias = true, init, name } = config;
+    if (!Number.isInteger(units) || units < 1) throw new Error(`dense: needs a positive unit count, got ${units}`);
+    if (typeof activation === 'string' && !(activation in activations)) {
+      throw new Error(`dense: unknown activation "${activation}"; one of ${Object.keys(activations).join(', ')}`);
+    }
+    super('dense', { units, activation, useBias, init: init ?? (activation === 'relu' ? 'he' : 'glorot'), name });
+  }
+
+  outputShape([shape]) {
+    if (shape.length !== 1) throw new Error('dense: expects a vector of features per row');
+    return [this.config.units];
+  }
+
+  build([shape], rng) {
+    const [dIn] = shape;
+    const dOut = this.config.units;
+    const limit = this.config.init === 'he' ? Math.sqrt(6 / dIn) : Math.sqrt(6 / (dIn + dOut));
+    const W = new Float64Array(dIn * dOut);
+    for (let i = 0; i < W.length; i++) W[i] = (2 * rng.float() - 1) * limit;
+    const params = { W: { data: W, shape: [dIn, dOut] } };
+    if (this.config.useBias) params.b = { data: new Float64Array(dOut), shape: [dOut] };
+    return params;
+  }
+
+  compute(params, [x]) {
+    const act = typeof this.config.activation === 'function' ? this.config.activation : activations[this.config.activation];
+    const z = this.config.useBias ? add(matmul(x, params.W), params.b) : matmul(x, params.W);
+    return act(z);
+  }
+}
+
+/** @see Dense */
+export const dense = (units, config) => callable(new Dense(units, config));
