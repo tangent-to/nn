@@ -117,7 +117,7 @@ in the suite, and `nn` calls it rather than carrying a copy:
 | L-BFGS, full batch | opt | `opt.lbfgs` on the flattened parameters with the tape's exact gradient (5.6) |
 | Numerical gradient, for `checkGradients` | opt | `opt.numericalGradient` against `valueAndGrad` |
 | Seeded random numbers: init, shuffles, masks, noise | proba | `createRng(seed)`, the same generator mc seeds with |
-| Random-variable log-densities behind the losses | grad ops, for now | written as expressions (5.5); a shared Var-aware `logDensity` is an open question (11) |
+| Log-densities behind the losses | proba 0.2 | `distribution.logDensity(x, params)` on Vars, shared with mc (5.5) |
 | Metrics (RMSE, MAE, R²) | ds, or the caller | not shipped; `fit` accepts metric functions and logs what they return |
 | Preprocessing of X | ds `Pipeline` | nothing; `nn` scales only `y`, on request |
 | Cross-validation, grouped folds, grid search | ds | nothing; `clone()` is what makes the model usable there |
@@ -343,19 +343,54 @@ That one argument covers three needs at once: a missing target (`w = 0` on
 that row, the row still trains every other head), class or site imbalance,
 and importance weights.
 
-`nn.losses` ships `mse`, `mae` (as `mean(w · maximum(r, −r))`, grad having no
-`abs`), `huber`, `binaryCrossEntropy` written on the logit for stability,
-`gaussianNLL`, which reads a two-column output as `[mean, log sd]`, and
-`poissonNLL` on a log-rate output, since counts (fruits, seeds, plants) are a
-common agricultural target. A user's loss is any function of the same
-signature.
+Every loss worth shipping is a negative log-density, and the suite already
+evaluates those on Vars: mc 0.10 gave seven of its distributions a
+`logDensity(value)` written in grad ops, each a five-line wrapper over the
+parameters of the matching proba distribution. Rather than write the same
+seven lines a third time here, the Var-aware evaluation moves down to where
+the distributions live.
 
-Every one of these is a negative log-density that mc already knows how to
-evaluate on Vars (`Distribution.logDensity`, since 0.10). `nn` writes them
-again as expressions because depending on a sampler to train a network is the
-wrong direction and moving mc's Var-aware densities down into proba is a
-decision for proba. Section 11 keeps the question open; the losses are five
-lines each and the duplication is confined to one file.
+**proba 0.2.** Every distribution in the registry gains
+
+```js
+normal.logDensity(x, { mu, sigma })   // -> Var, elementwise, shape of x
+```
+
+accepting numbers, arrays or Vars for `x` and for each parameter, and
+returning the log-density of each element without reducing it. `logpdf`
+stays as the fast scalar path for plain numbers. The thirteen densities are
+written once in grad ops (`lgamma` is there for gamma, beta, Student-t,
+Poisson and binomial), and two tests pin them: on plain numbers `logDensity`
+agrees with the scipy-validated `logpdf`, and its gradient in `x` through
+grad agrees with the analytic `dlogpdf`. proba therefore depends on grad,
+which depends on lina; the three are the suite's infrastructure and all
+MIT. The densities sit in one module, `src/density.js`, so a bundler keeps
+them out of a build that only calls `quantile`; a CDN user loads grad
+alongside proba, 25 KB, which is the cost of the decision and is accepted.
+
+**mc 0.11** deletes its seven `logDensity` bodies and delegates:
+`Distribution.logDensity(value)` becomes `sum(this._dist.logDensity(value,
+this._params()))`, and the six distributions that had none (Student-t,
+Poisson, exponential, binomial, chi-squared, F) gain one for free, so a
+Poisson or a Student-t observation model becomes writable in mc the day
+proba ships. Priors keep their analytic gradients through `dlogpdf`, the
+deviation DESIGN-0.10 records, since that path is faster and nothing here
+changes it.
+
+**nn's losses** are then one line each over the elementwise density:
+
+```js
+gaussianNLL = (yPred, yTrue, w) =>
+  neg(weightedMean(normal.logDensity(yTrue, { mu: col(yPred, 0), sigma: exp(col(yPred, 1)) }), w));
+```
+
+`nn.losses` ships `mse`, `mae` (as `mean(w · maximum(r, −r))`, grad having no
+`abs`), `huber`, and the likelihood losses `gaussianNLL` on a `[mean, log sd]`
+output, `studentTNLL` on the same output plus a fixed or learned `nu` for
+robust regression, `poissonNLL` on a log-rate output for counts (fruits,
+seeds, plants), and `binaryCrossEntropy` from `bernoulli.logDensity` on the
+logit. A user's loss is any function of the same signature, and any proba
+density is one `neg(weightedMean(...))` away from being one.
 
 Multiclass cross-entropy needs a row softmax and waits for grad 0.4.
 
@@ -498,27 +533,30 @@ roadmap until a use case asks; GPU or WebGPU execution; training on a worker
    against finite differences.
 2. opt 0.2: `adamStep`, `rmspropStep`, `momentumStep`, factored out of the
    drivers that already contain them.
-3. nn 0.1 core: `Tensor`, `Layer`, `input`, `dense`, activations, `lambda`,
+3. proba 0.2: `logDensity` on all thirteen distributions in `src/density.js`,
+   proba depending on grad; the two consistency tests against `logpdf` and
+   `dlogpdf`. mc 0.11 delegates its seven and gains six.
+4. nn 0.1 core: `Tensor`, `Layer`, `input`, `dense`, activations, `lambda`,
    `concat`, `slice`, `add`, `model` with `forward`, `fit` with the opt steps
    and with L-BFGS, `normalizeY`, sample weights, the guards, `predict`,
    `clone`, `summary`. Tests: recover a linear map exactly; `checkGradients`
    on every loss; match `ds.ml.mlp` on its own test set before it is deleted.
-4. `dropout`, `predict({ samples })`, `ensemble`; then `concreteDropout`
+5. `dropout`, `predict({ samples })`, `ensemble`; then `concreteDropout`
    with its regularizers and `perFeature`. Tests: the learned rate decreases
    as `N` grows on the same generating process, which is the paper's headline
    result; the gradient in `logitP` matches finite differences; `perFeature`
    gives a rate near one to a pure-noise column.
-5. `nn.losses`, `predictGradient`, `callbacks` moved from ds with
-   `restoreBest`.
-6. `toJSON` / `fromJSON`; first release.
-7. ds 0.15: `MLPRegressor` rebuilt on `nn` (`layerSizes`, `activation`,
+6. `nn.losses` over proba's densities, `predictGradient`, `callbacks`
+   moved from ds with `restoreBest`.
+7. `toJSON` / `fromJSON`; first release.
+8. ds 0.15: `MLPRegressor` rebuilt on `nn` (`layerSizes`, `activation`,
    `learningRate`, `epochs`, `batchSize`, `verbose` unchanged; `dropout` and
    `seed` added); `mlp.js`, `train.js` and the derivative fields of `loss.js`
    removed; `createRandomGenerator` of `RandomForest.js` replaced by proba's
    `createRng` while there.
-8. Site: a package page `suite/src/content/docs/nn.md`; the ds page loses its
+9. Site: a package page `suite/src/content/docs/nn.md`; the ds page loses its
    MLP section and points here.
-9. grad 0.4 and nn 0.2: axis reductions, column broadcast, `gather`; then
+10. grad 0.4 and nn 0.2: axis reductions, column broadcast, `gather`; then
    `embedding`, `gru`, `conv1d`, `batchNorm`, `softmax`. mc's `matmul(oneHot,
    z)` becomes `gather(z, index)` in the same release.
 
@@ -584,6 +622,12 @@ questions that turned it into a package. What was found, and what happened:
 - *The concrete dropout test was wrong.* The draft claimed the learned rate
   "falls toward zero on noiseless data". The paper establishes that it falls
   as `N` grows; section 8 tests that.
+- *The losses were a third copy of the log-densities.* The draft wrote them
+  as expressions and left the sharing question open. Decided: the Var-aware
+  evaluation moves down to proba, mc delegates, and nn's losses become one
+  line each (5.5). proba takes on a dependency on grad for it, which its
+  users on a CDN pay in 25 KB; mc gains six observation models it did not
+  have.
 
 **Checked and kept.**
 
@@ -612,12 +656,6 @@ questions that turned it into a package. What was found, and what happened:
 
 ## 11. Open questions
 
-- **Where the Var-aware log-densities live.** mc's distributions evaluate
-  `logDensity` on Vars; `nn`'s losses are the same densities negated. proba
-  owns the distributions but does not depend on grad. Moving the Var-aware
-  evaluation into proba (proba → grad → lina) would let mc and nn share it and
-  would pull grad into every proba user's bundle. Not decided here; the
-  duplication is one file of five-line functions until it is.
 - Whether `nn.model` should accept several inputs, `nn.model([xSoil, xLeaf],
   out)`, with `fit([Xs, Xl], y)`. The graph supports it; the estimator
   contract (`fit(X, y)`) does not. Proposal: one input in 0.1, slice inside
