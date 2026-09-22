@@ -1,6 +1,6 @@
 {
   "name": "@tangent.to/nn",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Neural networks on the tangent tape: a functional layer API (branches, dropout, concrete dropout) differentiated by @tangent.to/grad, trained with @tangent.to/opt, exportable as JSON.",
   "type": "module",
   "main": "./dist/index.js",
