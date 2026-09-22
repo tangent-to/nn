@@ -2,11 +2,6 @@
   "name": "@tangent/nn",
   "version": "0.1.0",
   "exports": "./src/index.js",
-  "imports": {
-    "@tangent.to/grad": "jsr:@tangent/grad@^0.2.0",
-    "@tangent.to/opt": "jsr:@tangent/opt@^0.1.2",
-    "@tangent.to/proba": "jsr:@tangent/proba@^0.1.0"
-  },
   "publish": {
     "include": [
       "src/**/*.js",
