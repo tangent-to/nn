@@ -1,0 +1,63 @@
+{
+  "name": "@tangent.to/nn",
+  "version": "0.1.0",
+  "description": "Neural networks on the tangent tape: a functional layer API (branches, dropout, concrete dropout) differentiated by @tangent.to/grad, trained with @tangent.to/opt, exportable as JSON.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "browser": "./dist/index.js",
+  "exports": {
+    ".": {
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "src",
+    "dist",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "prepare": "npm run build:browser",
+    "test": "vitest",
+    "test:run": "vitest run",
+    "build:browser": "esbuild src/index.js --bundle --platform=browser --format=esm --target=es2020 --outfile=dist/index.js --sourcemap --minify --keep-names --external:@tangent.to/*",
+    "jsr:publish": "deno publish --allow-dirty",
+    "jsr:publish:dry-run": "deno publish --dry-run --allow-dirty",
+    "deno:check": "deno check src/index.js",
+    "deno:lint": "deno lint src/",
+    "version": "node scripts/sync-version.mjs && git add deno.json"
+  },
+  "keywords": [
+    "neural-network",
+    "deep-learning",
+    "autograd",
+    "dropout",
+    "concrete-dropout",
+    "uncertainty",
+    "esm",
+    "browser",
+    "tangent.to"
+  ],
+  "author": "Essi Parent",
+  "license": "GPL-3.0",
+  "homepage": "https://github.com/tangent-to/nn",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tangent-to/nn"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "@tangent.to/grad": "^0.2.0",
+    "@tangent.to/opt": "^0.1.2",
+    "@tangent.to/proba": "^0.1.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.11",
+    "vitest": "^1.6.0"
+  }
+}
