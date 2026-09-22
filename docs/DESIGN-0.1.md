@@ -370,12 +370,12 @@ alongside proba, 25 KB, which is the cost of the decision and is accepted.
 
 **mc 0.11** deletes its seven `logDensity` bodies and delegates:
 `Distribution.logDensity(value)` becomes `sum(this._dist.logDensity(value,
-this._params()))`, and the six distributions that had none (Student-t,
-Poisson, exponential, binomial, chi-squared, F) gain one for free, so a
-Poisson or a Student-t observation model becomes writable in mc the day
-proba ships. Priors keep their analytic gradients through `dlogpdf`, the
-deviation DESIGN-0.10 records, since that path is faster and nothing here
-changes it.
+this._params()))`. A new mc distribution is then a constructor and a
+`_params()`, and the three its README had planned (Exponential, StudentT,
+Poisson) arrive in the same release, so a Poisson or a Student-t observation
+model is writable in mc the day proba ships. Priors keep their analytic
+gradients through `dlogpdf`, the deviation DESIGN-0.10 records, since that
+path is faster and nothing here changes it.
 
 **nn's losses** are then one line each over the elementwise density:
 
@@ -535,7 +535,8 @@ roadmap until a use case asks; GPU or WebGPU execution; training on a worker
    drivers that already contain them.
 3. proba 0.2: `logDensity` on all thirteen distributions in `src/density.js`,
    proba depending on grad; the two consistency tests against `logpdf` and
-   `dlogpdf`. mc 0.11 delegates its seven and gains six.
+   `dlogpdf`. mc 0.11 delegates its seven and adds Exponential, StudentT and
+   Poisson.
 4. nn 0.1 core: `Tensor`, `Layer`, `input`, `dense`, activations, `lambda`,
    `concat`, `slice`, `add`, `model` with `forward`, `fit` with the opt steps
    and with L-BFGS, `normalizeY`, sample weights, the guards, `predict`,
@@ -626,8 +627,9 @@ questions that turned it into a package. What was found, and what happened:
   as expressions and left the sharing question open. Decided: the Var-aware
   evaluation moves down to proba, mc delegates, and nn's losses become one
   line each (5.5). proba takes on a dependency on grad for it, which its
-  users on a CDN pay in 25 KB; mc gains six observation models it did not
-  have.
+  users on a CDN pay in 25 KB; mc gains the three distributions its README
+  had planned (the draft said six, counting proba's registry rather than
+  mc's classes).
 
 **Checked and kept.**
 
