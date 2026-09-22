@@ -47,7 +47,7 @@ nu })` for robust regression, `poissonNLL` on a log-rate for counts,
 `binaryCrossEntropy` on a logit. Every loss takes `(yPred, yTrue, w)`, a
 weight per row: `sampleWeight` in `fit` is how a missing target is left out.
 
-**`fit`.** Asynchronous, yielding every epoch; `adam`, `sgd`, `momentum`,
+**`fit`.** Asynchronous, yielding every epoch (`fitSync` for a synchronous caller); `adam`, `sgd`, `momentum`,
 `rmsprop` by mini-batch, or `lbfgs` on the full batch with the tape's exact
 gradient, which on a few hundred rows is the right tool. `normalizeY`,
 `validationSplit` or `validationData`, `metrics`, `clipNorm`, an

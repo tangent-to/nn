@@ -3,7 +3,10 @@
  *
  * `fit` is asynchronous: it yields to the event loop at the end of every
  * epoch, so a notebook page repaints, `onEpochEnd` can report, and an
- * `AbortSignal` stops it between two epochs with the model consistent. The
+ * `AbortSignal` stops it between two epochs with the model consistent.
+ * `fitSync` runs the same loop without yielding, for a caller whose contract
+ * is synchronous, an estimator in a ds Pipeline being the case. Both drive
+ * one generator, `epochs()`, which pauses at the end of every epoch. The
  * update rules come from opt; the objective is the model's, compiled by grad
  * with the batch, the targets, the weights and the masks as inputs.
  */
@@ -64,6 +67,28 @@ function clip(gradients, max) {
 
 const yieldToEventLoop = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+/**
+ * Train, yielding to the event loop after every epoch.
+ * @returns {Promise<Object>} the history
+ */
+export async function fit(model, X, y, options = {}) {
+  const run = epochs(model, X, y, options);
+  let step = run.next();
+  while (!step.done) {
+    await yieldToEventLoop();
+    step = run.next();
+  }
+  return step.value;
+}
+
+/** Train without yielding: the same loop, the same history, blocking. */
+export function fitSync(model, X, y, options = {}) {
+  const run = epochs(model, X, y, options);
+  let step = run.next();
+  while (!step.done) step = run.next();
+  return step.value;
+}
+
 function nonFinite(loss, epoch) {
   return new Error(
     `fit: the loss is ${loss} at epoch ${epoch}. Usual causes: a learning rate too high, ` +
@@ -72,7 +97,8 @@ function nonFinite(loss, epoch) {
 }
 
 /**
- * Train `model` on `(X, y)`.
+ * The training loop as a generator: one `yield` per epoch (per L-BFGS chunk).
+ * `fit` and `fitSync` drive it.
  *
  * @param {import('./model.js').Model} model
  * @param {number[][]} X - rows
@@ -94,9 +120,9 @@ function nonFinite(loss, epoch) {
  * @param {number} [options.precision=1] - τ in the concrete dropout regularizers
  * @param {boolean} [options.verbose=false]
  * @param {Object} [options.optimizerOptions] - passed to the update rule (beta1, momentum, decay, ...)
- * @returns {Promise<{ loss: number[], valLoss?: number[], epochs: number, stopped: string|null }>}
+ * @returns {Generator<void, { loss: number[], valLoss?: number[], epochs: number, stopped: string|null }>}
  */
-export async function fit(model, X, y, options = {}) {
+export function* epochs(model, X, y, options = {}) {
   const {
     optimizer = 'adam', learningRate = 1e-3, epochs = 100, batchSize = 32, sampleWeight,
     validationSplit = 0, validationData, shuffle: doShuffle = true, clipNorm, metrics = {},
@@ -162,7 +188,7 @@ export async function fit(model, X, y, options = {}) {
   let stopReason = null;
   const ctx = { model, optimizerOptions: optOpts, stop: (why = 'stopped by a callback') => { stopReason = why; } };
 
-  const endOfEpoch = async (epoch, loss) => {
+  const endOfEpoch = (epoch, loss) => {
     const logs = { loss };
     if (valFeed) logs.valLoss = model.compiled('eval').value(model.params, { ...valFeed, ...regFeed });
     if (valFeed && Object.keys(metrics).length) {
@@ -179,7 +205,6 @@ export async function fit(model, X, y, options = {}) {
     onEpochEnd?.(epoch, logs, ctx);
     if (verbose) console.log(`epoch ${epoch + 1}: loss ${loss.toFixed(4)}${logs.valLoss !== undefined ? `, val ${logs.valLoss.toFixed(4)}` : ''}`);
     if (signal?.aborted) stopReason = 'aborted';
-    await yieldToEventLoop();
     return stopReason;
   };
   // Validation rows as the caller gave them, for the metrics.
@@ -223,8 +248,9 @@ export async function fit(model, X, y, options = {}) {
       x = res.x;
       write(x);
       done += Math.max(1, res.iterations);
-      const why = await endOfEpoch(epoch++, res.fx);
-      if (why) break;
+      const why = endOfEpoch(epoch++, res.fx);
+      yield;
+      if (why || signal?.aborted) { stopReason = stopReason ?? 'aborted'; break; }
       if (res.converged) { stopReason = 'converged'; break; }
     }
     history.stopped = stopReason;
@@ -254,8 +280,9 @@ export async function fit(model, X, y, options = {}) {
       for (const k of Object.keys(model.params)) state[k] = update(model.params[k].data, gradient[k].data, state[k] ?? null, optOpts);
       lossSum += value * idx.length;
     }
-    const why = await endOfEpoch(epoch, lossSum / nTrain);
-    if (why) break;
+    const why = endOfEpoch(epoch, lossSum / nTrain);
+    yield;
+    if (why || signal?.aborted) { stopReason = stopReason ?? 'aborted'; break; }
   }
   history.stopped = stopReason;
   for (const cb of callbacks) cb.onTrainEnd?.(ctx);

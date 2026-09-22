@@ -165,6 +165,18 @@ describe('the loop', () => {
   });
 });
 
+describe('fitSync', () => {
+  it('is the same loop, blocking, with the same result for the same seed', async () => {
+    const { X, y } = linearData(80);
+    const a = linear(3), b = linear(3);
+    const ha = await a.fit(X, y, { epochs: 20, learningRate: 0.05, batchSize: 20 });
+    const hb = b.fitSync(X, y, { epochs: 20, learningRate: 0.05, batchSize: 20 });
+    expect(hb.loss).toEqual(ha.loss);
+    expect(Array.from(b.params['dense_1/W'].data)).toEqual(Array.from(a.params['dense_1/W'].data));
+    expect(b.fitSync(X, y, { optimizer: 'lbfgs', epochs: 50 }).stopped).toBe('converged');
+  });
+});
+
 describe('clone and parameters', () => {
   it('clone has the same architecture and different weights; setParams copies', () => {
     const m = linear(1);

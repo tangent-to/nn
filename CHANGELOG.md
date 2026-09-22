@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `model.fitSync(X, y, options)`: the training loop without yielding to the
+  event loop, for a caller whose contract is synchronous, an estimator in a
+  ds `Pipeline` being the case. Same history, same result for the same seed.
 - The package: symbolic tensors and layers (`input`, `dense`, `concat`,
   `slice`, `add`, `lambda`, `dropout`, `concreteDropout`), `model` with
   `fit`, `predict`, `predictGradient`, `evaluate`, `clone`, `getParams`,

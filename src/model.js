@@ -7,7 +7,7 @@
 import { add, compile, jacobian, reshape, variable } from '@tangent.to/grad';
 import { createRng } from '@tangent.to/proba';
 import { Layer, Tensor } from './graph.js';
-import { fit as runFit, drawStochastic } from './fit.js';
+import { fit as runFit, fitSync as runFitSync, drawStochastic } from './fit.js';
 import { losses as builtinLosses, mse } from './losses.js';
 
 /** Rows as a tensor `{ data, shape: [n, d] }`, checking rectangularity. */
@@ -188,6 +188,11 @@ export class Model {
    */
   fit(X, y, options = {}) {
     return runFit(this, X, y, options);
+  }
+
+  /** The same loop, blocking: for a caller whose contract is synchronous. */
+  fitSync(X, y, options = {}) {
+    return runFitSync(this, X, y, options);
   }
 
   /** The loss on `(X, y)` in inference mode, on the standardized scale when `normalizeY`. */
