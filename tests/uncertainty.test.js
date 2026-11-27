@@ -3,6 +3,7 @@
  * says about what it does not know.
  */
 import { describe, expect, it } from 'vitest';
+import { createRng } from '@tangent.to/proba';
 import nn from '../src/index.js';
 import { linearData } from './_data.js';
 
@@ -20,6 +21,42 @@ describe('dropout', () => {
     expect(Math.max(...p.epistemic)).toBeGreaterThan(0);
     expect(p.aleatoric.every((v) => v === 0)).toBe(true);
     expect(m.predict(X.slice(0, 4), { samples: 30, seed: 1 }).mean).toEqual(p.mean);   // seeded
+  });
+
+  it.each([
+    ['binaryCrossEntropy', (logit) => 1 / (1 + Math.exp(-logit))],
+    ['poissonNLL', Math.exp],
+  ])('decodes each %s draw before computing uncertainty', (loss, decode) => {
+    const x = nn.input(1);
+    const m = nn.model(x, nn.dense(1, { name: 'head' })(nn.dropout(0.5)(x)), { loss });
+    m.setParams({ 'head/W': [0.5], 'head/b': [-2] });
+    const rows = [[1], [2]];
+    const samples = 12;
+    const seed = 5;
+    const rng = createRng(seed);
+    const draws = Array.from({ length: samples }, () =>
+      rows.map(([value]) => decode(rng.float() < 0.5 ? -2 : value - 2))
+    );
+
+    const result = m.predict(rows, { samples, seed });
+    rows.forEach((_, i) => {
+      const mean = draws.reduce((total, draw) => total + draw[i], 0) / samples;
+      const variance = draws.reduce((total, draw) => total + (draw[i] - mean) ** 2, 0) / samples;
+      expect(result.mean[i]).toBeCloseTo(mean, 12);
+      expect(result.epistemic[i]).toBeCloseTo(Math.sqrt(variance), 12);
+      expect(result.std[i]).toBeCloseTo(Math.sqrt(variance), 12);
+      expect(result.aleatoric[i]).toBe(0);
+    });
+  });
+
+  it('preserves the point rate and zero spread for a deterministic Poisson head', () => {
+    const x = nn.input(1);
+    const m = nn.model(x, nn.dense(1, { name: 'head' })(x), { loss: 'poissonNLL' });
+    m.setParams({ 'head/W': [0], 'head/b': [500] });
+    const rows = [[0]];
+    expect(m.predict(rows, { samples: 3 })).toEqual({
+      mean: m.predict(rows), std: [0], epistemic: [0], aleatoric: [0],
+    });
   });
 });
 

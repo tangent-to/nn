@@ -227,7 +227,8 @@ export class Model {
    *
    * `predict(X)` is the point prediction, dropout off: a flat array for one
    * mean column, rows otherwise. `predict(X, { samples: k, seed })` runs `k`
-   * passes with dropout on and returns `{ mean, std, epistemic, aleatoric }`.
+   * passes with dropout on and returns `{ mean, std, epistemic, aleatoric }`
+   * on the prediction scale. Aleatoric spread comes from the Gaussian head.
    * `predict(X, { returnStd: true })` on a Gaussian head returns
    * `{ mean, std }` from the noise column alone.
    */
@@ -243,40 +244,42 @@ export class Model {
       return out.mean;
     }
     const rng = createRng(seed ?? this.rng.int());
-    const k = this.outputShape[0];
-    const acc = new Float64Array(n * k);
-    const acc2 = new Float64Array(n * k);
-    const varAcc = new Float64Array(n);
+    const { head } = this.loss;
+    const width = ['gaussian', 'logRate', 'logit'].includes(head) ? 1 : this.outputShape[0];
+    const means = new Float64Array(n * width);
+    const epistemic = new Float64Array(n * width);
+    const aleatoric = new Float64Array(n * width);
     for (let s = 0; s < samples; s++) {
       const feed = { X: Xt, ...drawStochastic(this, n, rng) };
       const raw = this.compiled('forwardMC').value(this.params, feed);
-      const out = this.decodeRaw(raw);
+      const { mean, sd } = this.decode(raw);
+      const count = s + 1;
+      const pastWeight = Math.sqrt(s / count);
+      const drawWeight = 1 / Math.sqrt(count);
       for (let i = 0; i < n; i++) {
-        for (let j = 0; j < k; j++) {
-          const v = out[i][j];
-          acc[i * k + j] += v;
-          acc2[i * k + j] += v * v;
+        for (let j = 0; j < width; j++) {
+          const index = i * width + j;
+          const value = width === 1 ? mean[i] : mean[i][j];
+          const delta = value - means[index];
+          means[index] += delta / count;
+          // Update the population variance in standard deviation units.
+          // This avoids squaring large, finite rates or subtracting moments.
+          epistemic[index] = Math.hypot(
+            pastWeight * epistemic[index], pastWeight * drawWeight * delta,
+          );
         }
-        if (this.loss.head === 'gaussian') varAcc[i] += Math.exp(2 * out[i][1]);
+        if (sd) aleatoric[i] = Math.hypot(pastWeight * aleatoric[i], drawWeight * sd[i]);
       }
     }
-    const meanCols = this.loss.head === 'gaussian' ? [0] : Array.from({ length: k }, (_, j) => j);
-    const pick = (f) => {
-      const rows = Array.from({ length: n }, (_, i) => meanCols.map((j) => f(i, j)));
-      return meanCols.length === 1 ? rows.map((r) => r[0]) : rows;
+    const shape = (values) => width === 1 ? Array.from(values) : Array.from(
+      { length: n }, (_, i) => Array.from(values.subarray(i * width, (i + 1) * width)),
+    );
+    return {
+      mean: shape(means),
+      std: shape(epistemic.map((spread, i) => Math.hypot(spread, aleatoric[i]))),
+      epistemic: shape(epistemic),
+      aleatoric: shape(aleatoric),
     };
-    const mean = pick((i, j) => acc[i * k + j] / samples);
-    const epistemic = pick((i, j) => {
-      const m = acc[i * k + j] / samples;
-      return Math.sqrt(Math.max(0, acc2[i * k + j] / samples - m * m));
-    });
-    const aleatoric = pick((i) => (this.loss.head === 'gaussian' ? Math.sqrt(varAcc[i] / samples) : 0));
-    const std = pick((i, j) => {
-      const e = meanCols.length === 1 ? epistemic[i] : epistemic[i][meanCols.indexOf(j)];
-      const a = meanCols.length === 1 ? aleatoric[i] : 0;
-      return Math.sqrt(e * e + a * a);
-    });
-    return { mean, std, epistemic, aleatoric };
   }
 
   /** Raw output rows back on the target scale, per the loss head. */

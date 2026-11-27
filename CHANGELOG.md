@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Monte Carlo dropout computes prediction means and spread from decoded
+  Bernoulli probabilities and Poisson rates.
+
 ### Added
 - `model.fitSync(X, y, options)`: the training loop without yielding to the
   event loop, for a caller whose contract is synchronous, an estimator in a
