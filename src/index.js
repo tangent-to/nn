@@ -15,7 +15,7 @@
  * model.predict(Xnew);
  */
 
-export const version = '0.1.0';
+export const version = '0.1.2';
 export { Tensor, Layer, input } from './graph.js';
 export { dense, activations } from './layers/dense.js';
 export { concat, slice, add, lambda } from './layers/structural.js';
