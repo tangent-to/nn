@@ -47,6 +47,11 @@ describe('losses', () => {
     const without = m.evaluate(X.slice(1, 10), y.slice(1, 10));
     expect(weighted).toBeCloseTo(without, 10);
     expect(weighted).not.toBeCloseTo(full, 3);
+
+    const yMissing = y.slice(0, 10).map((v, i) => (i === 0 ? NaN : v));
+    expect(m.evaluate(X.slice(0, 10), yMissing, { sampleWeight: w })).toBeCloseTo(without, 10);
+    expect(() => m.evaluate(X.slice(0, 10), yMissing)).toThrow(/non-finite target/);
+    expect(() => m.evaluate(X.slice(0, 10), yMissing, { sampleWeight: yMissing.map(() => 1) })).toThrow(/non-finite target/);
   });
 
   it('refuses an output width that does not fit the head', () => {

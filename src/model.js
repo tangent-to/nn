@@ -204,22 +204,62 @@ export class Model {
   /** `{ X, y, w }` for a loss, with `y` standardized when the model does that. */
   targetFeed(Xt, y, sampleWeight, what) {
     const n = Xt.shape[0];
-    const yt = rowsTensor(y, undefined, `${what}: y`);
-    if (yt.shape[0] !== n) throw new Error(`${what}: ${n} rows of X but ${yt.shape[0]} of y`);
-    const m = yt.shape[1];
+    if (!Array.isArray(y) || y.length === 0) throw new Error(`${what}: y: expected a non-empty array of rows`);
+    if (y.length !== n) throw new Error(`${what}: ${n} rows of X but ${y.length} of y`);
+    const is2d = Array.isArray(y[0]) || y[0] instanceof Float64Array;
+    const m = is2d ? y[0].length : 1;
     const want = this.loss.outputs(m);
     if (this.outputShape[0] !== want) {
       throw new Error(`${what}: the ${this.loss.lossName} loss on ${m} target${m === 1 ? '' : 's'} needs ${want} output column${want === 1 ? '' : 's'}, the model has ${this.outputShape[0]}`);
     }
-    if (this.yStats) {
-      for (let i = 0; i < n; i++) for (let j = 0; j < m; j++) yt.data[i * m + j] = (yt.data[i * m + j] - this.yStats.mean[j]) / this.yStats.sd[j];
+    if (sampleWeight !== undefined) {
+      if (!Array.isArray(sampleWeight) && !(sampleWeight instanceof Float64Array)) {
+        throw new Error(`${what}: sampleWeight must be an array`);
+      }
+      if (sampleWeight.length !== n) {
+        throw new Error(`${what}: sampleWeight needs one weight per row (got ${sampleWeight.length}, expected ${n})`);
+      }
     }
-    const w = { data: new Float64Array(n * m), shape: [n, m] };
+    const yData = new Float64Array(n * m);
+    const wData = new Float64Array(n * m);
     for (let i = 0; i < n; i++) {
       const wi = sampleWeight ? sampleWeight[i] : 1;
-      for (let j = 0; j < m; j++) w.data[i * m + j] = wi;
+      if (typeof wi !== 'number' || !Number.isFinite(wi) || wi < 0) {
+        throw new Error(`${what}: sampleWeight[${i}] must be finite and >= 0, got ${wi}`);
+      }
+      let row;
+      if (is2d) {
+        row = y[i];
+        if (row === null || row === undefined || typeof row.length !== 'number') {
+          throw new Error(`${what}: y: row ${i} must be an array`);
+        }
+        if (row.length !== m) throw new Error(`${what}: y: row ${i} has ${row.length} values, expected ${m}`);
+      } else {
+        if (Array.isArray(y[i]) || y[i] instanceof Float64Array) {
+          throw new Error(`${what}: y: row ${i} has ${y[i].length} values, expected 1`);
+        }
+        row = [y[i]];
+      }
+      for (let j = 0; j < m; j++) {
+        const raw = row[j];
+        const finite = typeof raw === 'number' && Number.isFinite(raw);
+        if (!finite) {
+          if (wi > 0) {
+            throw new Error(`${what}: non-finite target ${raw} at row ${i}${m > 1 ? `, column ${j}` : ''} with positive weight ${wi}`);
+          }
+          // Mask zero-weighted missing targets to 0 so NaN * 0 never poisons the loss.
+          yData[i * m + j] = 0;
+        } else {
+          yData[i * m + j] = this.yStats ? (raw - this.yStats.mean[j]) / this.yStats.sd[j] : raw;
+        }
+        wData[i * m + j] = wi;
+      }
     }
-    return { X: Xt, y: yt, w };
+    return {
+      X: Xt,
+      y: { data: yData, shape: [n, m] },
+      w: { data: wData, shape: [n, m] },
+    };
   }
 
   /**

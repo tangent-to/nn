@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Monte Carlo dropout computes prediction means and spread from decoded
   Bernoulli probabilities and Poisson rates.
+- Missing targets are handled identically by `fit` and `evaluate`: non-finite
+  targets with positive weights throw, zero-weighted non-finite targets are
+  masked to zero, and zero-total-weight minibatches are skipped cleanly.
 
 ### Added
 - `model.fitSync(X, y, options)`: the training loop without yielding to the

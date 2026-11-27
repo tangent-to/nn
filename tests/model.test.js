@@ -131,6 +131,29 @@ describe('the loop', () => {
     expect(m.params['dense_1/W'].data[1]).toBeCloseTo(-2, 1);
   });
 
+  it('rejects non-finite targets with positive weights in fit and skips zero-weight minibatches', async () => {
+    const m = linear();
+    const yBad = y.map((v, i) => (i === 3 ? NaN : v));
+    await expect(m.fit(X, yBad, { epochs: 5 })).rejects.toThrow(/non-finite target/);
+    const wPos = y.map((_, i) => (i === 3 ? 0.5 : 1));
+    await expect(m.fit(X, yBad, { epochs: 5, sampleWeight: wPos })).rejects.toThrow(/non-finite target/);
+    const yInf = y.map((v, i) => (i === 4 ? Infinity : v));
+    await expect(m.fit(X, yInf, { epochs: 5 })).rejects.toThrow(/non-finite target/);
+
+    // Zero-total-weight minibatches (here unshuffled, batchSize=4, first 8 rows weight 0) must be skipped cleanly.
+    const ySparse = y.map((v, i) => (i < 8 ? NaN : v));
+    const wSparse = y.map((_, i) => (i < 8 ? 0 : 1));
+    const mSparse = linear();
+    const h = await mSparse.fit(X, ySparse, {
+      epochs: 20, batchSize: 4, shuffle: false, sampleWeight: wSparse, learningRate: 0.05,
+    });
+    expect(Number.isFinite(h.loss.at(-1))).toBe(true);
+    expect(mSparse.evaluate(X, ySparse, { sampleWeight: wSparse })).toBeCloseTo(
+      mSparse.evaluate(X.slice(8), y.slice(8)),
+      10,
+    );
+  });
+
   it('a learning-rate schedule is read by the next step', async () => {
     const m = linear();
     const seen = [];

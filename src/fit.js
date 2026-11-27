@@ -156,27 +156,33 @@ export function* epochs(model, X, y, options = {}) {
       let s = 0, s2 = 0, cnt = 0;
       for (const i of trainIdx) {
         const w = sampleWeight ? sampleWeight[i] : 1;
-        if (!(w > 0) || !Number.isFinite(yRows[i][j])) continue;
-        s += yRows[i][j];
-        s2 += yRows[i][j] ** 2;
+        const v = yRows[i][j];
+        if (!(w > 0) || typeof v !== 'number' || !Number.isFinite(v)) continue;
+        s += v;
+        s2 += v ** 2;
         cnt++;
       }
+      if (cnt === 0) throw new Error('fit: total training sampleWeight must be > 0');
       mean[j] = s / cnt;
       sd[j] = Math.sqrt(Math.max(s2 / cnt - mean[j] ** 2, 0)) || 1;
     }
     model.yStats = { mean, sd };
   }
-  // A missing target must not poison the loss where its weight is zero.
-  const cleanRows = (rows) => rows.map((r) => r.map((v) => (Number.isFinite(v) ? v : 0)));
 
-  const trainFeed = model.targetFeed(gather(Xall, trainIdx), cleanRows(rowsOf(trainIdx)), weightsOf(trainIdx), 'fit');
+  const trainFeed = model.targetFeed(gather(Xall, trainIdx), rowsOf(trainIdx), weightsOf(trainIdx), 'fit');
+  let totalTrainWeight = 0;
+  for (let i = 0; i < trainFeed.w.data.length; i++) totalTrainWeight += trainFeed.w.data[i];
+  if (!(totalTrainWeight > 0)) throw new Error('fit: total training sampleWeight must be > 0');
+
   let valFeed = null;
   if (validationData) {
-    const [Xv, yv] = validationData;
-    const yvRows = Array.isArray(yv[0]) ? yv : yv.map((v) => [v]);
-    valFeed = model.targetFeed(rowsTensor(Xv, d, 'fit: validation X'), cleanRows(yvRows), undefined, 'fit');
+    const [Xv, yv, wv] = validationData;
+    valFeed = model.targetFeed(rowsTensor(Xv, d, 'fit: validation X'), yv, wv, 'fit');
   } else if (valIdx.length) {
-    valFeed = model.targetFeed(gather(Xall, valIdx), cleanRows(rowsOf(valIdx)), weightsOf(valIdx), 'fit');
+    valFeed = model.targetFeed(gather(Xall, valIdx), rowsOf(valIdx), weightsOf(valIdx), 'fit');
+    let valWeight = 0;
+    for (let i = 0; i < valFeed.w.data.length; i++) valWeight += valFeed.w.data[i];
+    if (!(valWeight > 0)) valFeed = null;
   }
   const nTrain = trainIdx.length;
   const regFeed = model.hasRegularizers ? { 'nn/invTauN': 1 / (precision * nTrain) } : {};
@@ -265,12 +271,17 @@ export function* epochs(model, X, y, options = {}) {
   for (let epoch = 0; epoch < epochs; epoch++) {
     if (doShuffle) shuffle(order, rng);
     let lossSum = 0;
+    let weightSum = 0;
     for (let start = 0; start < nTrain; start += batchSize) {
       const idx = order.slice(start, start + batchSize);
+      const wBatch = gather(trainFeed.w, idx);
+      let batchWeight = 0;
+      for (let k = 0; k < wBatch.data.length; k++) batchWeight += wBatch.data[k];
+      if (!(batchWeight > 0)) continue;
       const feed = {
         X: gather(trainFeed.X, idx),
         y: gather(trainFeed.y, idx),
-        w: gather(trainFeed.w, idx),
+        w: wBatch,
         ...drawStochastic(model, idx.length, rng),
         ...regFeed,
       };
@@ -278,9 +289,10 @@ export function* epochs(model, X, y, options = {}) {
       if (!Number.isFinite(value)) throw nonFinite(value, epoch);
       if (clipNorm) clip(gradient, clipNorm);
       for (const k of Object.keys(model.params)) state[k] = update(model.params[k].data, gradient[k].data, state[k] ?? null, optOpts);
-      lossSum += value * idx.length;
+      lossSum += value * batchWeight;
+      weightSum += batchWeight;
     }
-    const why = endOfEpoch(epoch, lossSum / nTrain);
+    const why = endOfEpoch(epoch, lossSum / weightSum);
     yield;
     if (why || signal?.aborted) { stopReason = stopReason ?? 'aborted'; break; }
   }
