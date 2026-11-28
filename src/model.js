@@ -104,8 +104,10 @@ export class Model {
   constructor(input, output, options = {}) {
     if (!(input instanceof Tensor) || input.layer !== null) throw new Error('model: input must be the tensor nn.input() returned');
     if (!(output instanceof Tensor)) throw new Error('model: output must be a tensor');
-    if (output.shape.length !== 1) {
-      throw new Error(`model: the output must be a vector per row, got ${shapeText(output.shape)}. A recurrent layer with returnSequences: true returns every step; end the stack with one that returns the last step.`);
+    // One vector per row, or one per step of the input's sequence (targets per step).
+    const perStep = output.shape.length === 2 && input.shape.length === 2 && output.shape[0] === input.shape[0];
+    if (output.shape.length !== 1 && !perStep) {
+      throw new Error(`model: the output must be a vector per row, or per step of the input sequence; got ${shapeText(output.shape)} from an input of ${shapeText(input.shape)}`);
     }
     this.options = { loss: 'mse', normalizeY: false, name: 'model', ...options };
     this.name = this.options.name;
@@ -114,7 +116,7 @@ export class Model {
       throw new Error(`normalizeY applies to a mean or a Gaussian head, not to ${this.loss.head}`);
     }
     if (this.loss.head === 'softmax') {
-      if (output.shape[0] < 2) throw new Error(`model: the ${this.loss.lossName} loss needs one output column per class, at least 2; the model has ${output.shape[0]}`);
+      if (output.shape.at(-1) < 2) throw new Error(`model: the ${this.loss.lossName} loss needs one output column per class, at least 2; the model has ${output.shape.at(-1)}`);
       if (output.layer?.type === 'dense' && output.layer.config.activation === 'softmax') {
         throw new Error(`model: the ${this.loss.lossName} loss takes logits; leave the softmax activation off the last layer, predict returns the probabilities`);
       }
@@ -176,6 +178,8 @@ export class Model {
       if (spec) Object.assign(this.stochastic, spec);
     }
     this.hasRegularizers = this.layers.some((l) => l.regularizer !== Layer.prototype.regularizer);
+    /** A bidirectional layer reverses each sequence within its length, from an index the batch carries. */
+    this.needsReverse = this.layers.some((l) => l.type === 'bidirectional');
     this.yStats = null;
     this._compiled = {};
   }
@@ -189,7 +193,30 @@ export class Model {
   /** The batch as the graph's inputs: `{ X }`, plus `mask` for sequences of unequal length. */
   inputFeed(X, what) {
     const shape = this.inputShape;
-    return shape.length === 1 ? { X: rowsTensor(X, shape[0], what) } : sequenceTensor(X, shape, what);
+    if (shape.length === 1) return { X: rowsTensor(X, shape[0], what) };
+    const feed = sequenceTensor(X, shape, what);
+    if (this.needsReverse) feed['nn/reverse'] = reverseIndex(feed, this.sequenceLengths(feed));
+    return feed;
+  }
+
+  /** True when the model predicts at every step of its input sequence. */
+  get sequenceOutput() {
+    return this.output.shape.length === 2;
+  }
+  /** Output columns: per row, or per step. */
+  get outputWidth() {
+    return this.output.shape.at(-1);
+  }
+  /** Each row's number of real steps: from the mask, or the batch's length. */
+  sequenceLengths(inputs) {
+    const [n, T] = inputs.X.shape;
+    if (!inputs.mask) return new Array(n).fill(T);
+    const m = inputs.mask.data;
+    return Array.from({ length: n }, (_, i) => {
+      let L = 0;
+      for (let t = 0; t < T; t++) L += m[i * T + t];
+      return L;
+    });
   }
 
   get nParams() {
@@ -272,7 +299,7 @@ export class Model {
     const loss = this.compiled('eval').value(this.params, feed);
     if (!metrics) return loss;
     const pred = this.predict(X);
-    const yTrue = y.map((v) => (Array.isArray(v) && v.length === 1 ? v[0] : v));
+    const yTrue = this.sequenceOutput ? y : y.map((v) => (Array.isArray(v) && v.length === 1 ? v[0] : v));
     const out = { loss };
     for (const [k, fn] of Object.entries(metrics)) out[k] = fn(yTrue, pred);
     return out;
@@ -283,12 +310,65 @@ export class Model {
     const n = inputs.X.shape[0];
     if (!Array.isArray(y) || y.length === 0) throw new Error(`${what}: y: expected a non-empty array of rows`);
     if (y.length !== n) throw new Error(`${what}: ${n} rows of X but ${y.length} of y`);
+    if (this.sequenceOutput) return this.stepFeed(inputs, y, sampleWeight, what);
     if (this.loss.head === 'softmax') return this.classFeed(inputs, y, sampleWeight, what);
+    return this.rowTargets(inputs, y, sampleWeight, what);
+  }
+
+  /**
+   * Targets per step: `y[i]` holds one target per real step of sequence `i`,
+   * and `sampleWeight[i]` is a weight for the sequence or one per step.
+   * Padded steps become missing targets with weight zero, so the loss's
+   * weighted mean runs over the real steps only.
+   */
+  stepFeed(inputs, y, sampleWeight, what) {
+    const [n, T] = inputs.X.shape;
+    const lengths = this.sequenceLengths(inputs);
+    if (sampleWeight !== undefined && sampleWeight.length !== n) {
+      throw new Error(`${what}: sampleWeight needs one weight (or one array of weights) per sequence (got ${sampleWeight.length}, expected ${n})`);
+    }
+    const first = y[0]?.[0];
+    const pad = Array.isArray(first) || first instanceof Float64Array ? new Array(first.length).fill(NaN) : NaN;
+    const yFlat = new Array(n * T);
+    const wFlat = new Array(n * T);
+    for (let i = 0; i < n; i++) {
+      const yi = y[i];
+      const L = lengths[i];
+      if (!Array.isArray(yi) || yi.length !== L) {
+        throw new Error(`${what}: y: sequence ${i} needs one target per step, ${L}; got ${Array.isArray(yi) ? yi.length : typeof yi}`);
+      }
+      const wi = sampleWeight ? sampleWeight[i] : 1;
+      if (Array.isArray(wi) && wi.length !== L) throw new Error(`${what}: sampleWeight[${i}] has ${wi.length} weights for ${L} steps`);
+      for (let t = 0; t < T; t++) {
+        const at = i * T + t;
+        const w = t < L ? (Array.isArray(wi) ? wi[t] : wi) : 0;
+        if (typeof w !== 'number' || !Number.isFinite(w) || w < 0) {
+          throw new Error(`${what}: sampleWeight for sequence ${i}, step ${t} must be finite and >= 0, got ${w}`);
+        }
+        yFlat[at] = t < L ? yi[t] : pad;
+        wFlat[at] = w;
+      }
+    }
+    const flat = { X: { shape: [n * T] } };
+    const rowName = (r) => `sequence ${Math.floor(r / T)}, step ${r % T}`;
+    const feed = this.loss.head === 'softmax'
+      ? this.classFeed(flat, yFlat, wFlat, what, rowName)
+      : this.rowTargets(flat, yFlat, wFlat, what, rowName);
+    return {
+      ...inputs,
+      y: { data: feed.y.data, shape: [n, T, feed.y.shape[1]] },
+      w: { data: feed.w.data, shape: [n, T, feed.w.shape[1]] },
+    };
+  }
+
+  /** Targets per row: a number, or a row of numbers, each. */
+  rowTargets(inputs, y, sampleWeight, what, rowName = (i) => `row ${i}`) {
+    const n = inputs.X.shape[0];
     const is2d = Array.isArray(y[0]) || y[0] instanceof Float64Array;
     const m = is2d ? y[0].length : 1;
     const want = this.loss.outputs(m);
-    if (this.outputShape[0] !== want) {
-      throw new Error(`${what}: the ${this.loss.lossName} loss on ${m} target${m === 1 ? '' : 's'} needs ${want} output column${want === 1 ? '' : 's'}, the model has ${this.outputShape[0]}`);
+    if (this.outputWidth !== want) {
+      throw new Error(`${what}: the ${this.loss.lossName} loss on ${m} target${m === 1 ? '' : 's'} needs ${want} output column${want === 1 ? '' : 's'}, the model has ${this.outputWidth}`);
     }
     if (sampleWeight !== undefined) {
       if (!Array.isArray(sampleWeight) && !(sampleWeight instanceof Float64Array)) {
@@ -309,12 +389,12 @@ export class Model {
       if (is2d) {
         row = y[i];
         if (row === null || row === undefined || typeof row.length !== 'number') {
-          throw new Error(`${what}: y: row ${i} must be an array`);
+          throw new Error(`${what}: y: ${rowName(i)} must be an array`);
         }
-        if (row.length !== m) throw new Error(`${what}: y: row ${i} has ${row.length} values, expected ${m}`);
+        if (row.length !== m) throw new Error(`${what}: y: ${rowName(i)} has ${row.length} values, expected ${m}`);
       } else {
         if (Array.isArray(y[i]) || y[i] instanceof Float64Array) {
-          throw new Error(`${what}: y: row ${i} has ${y[i].length} values, expected 1`);
+          throw new Error(`${what}: y: ${rowName(i)} has ${y[i].length} values, expected 1`);
         }
         row = [y[i]];
       }
@@ -323,7 +403,7 @@ export class Model {
         const finite = typeof raw === 'number' && Number.isFinite(raw);
         if (!finite) {
           if (wi > 0) {
-            throw new Error(`${what}: non-finite target ${raw} at row ${i}${m > 1 ? `, column ${j}` : ''} with positive weight ${wi}`);
+            throw new Error(`${what}: non-finite target ${raw} at ${rowName(i)}${m > 1 ? `, column ${j}` : ''} with positive weight ${wi}`);
           }
           // Mask zero-weighted missing targets to 0 so NaN * 0 never poisons the loss.
           yData[i * m + j] = 0;
@@ -345,9 +425,9 @@ export class Model {
    * one-hot rows; rows of `K` probabilities are taken as they are. A missing
    * label (not finite) is allowed with a zero weight, as for regression.
    */
-  classFeed(inputs, y, sampleWeight, what) {
+  classFeed(inputs, y, sampleWeight, what, rowName = (i) => `row ${i}`) {
     const n = inputs.X.shape[0];
-    const K = this.outputShape[0];
+    const K = this.outputWidth;
     if (sampleWeight !== undefined && sampleWeight.length !== n) {
       throw new Error(`${what}: sampleWeight needs one weight per row (got ${sampleWeight.length}, expected ${n})`);
     }
@@ -362,15 +442,15 @@ export class Model {
       // fit hands targets over as rows; a row of one is a label (K is at least 2).
       const row = (Array.isArray(y[i]) || y[i] instanceof Float64Array) && y[i].length === 1 ? y[i][0] : y[i];
       if (Array.isArray(row) || row instanceof Float64Array) {
-        if (row.length !== K) throw new Error(`${what}: y: row ${i} has ${row.length} probabilities, the model has ${K} classes`);
+        if (row.length !== K) throw new Error(`${what}: y: ${rowName(i)} has ${row.length} probabilities, the model has ${K} classes`);
         for (let k = 0; k < K; k++) {
-          if (!Number.isFinite(row[k]) || row[k] < 0) throw new Error(`${what}: y: row ${i} must hold probabilities, got ${row[k]}`);
+          if (!Number.isFinite(row[k]) || row[k] < 0) throw new Error(`${what}: y: ${rowName(i)} must hold probabilities, got ${row[k]}`);
           yData[i * K + k] = row[k];
         }
       } else if (Number.isInteger(row) && row >= 0 && row < K) {
         yData[i * K + row] = 1;
       } else if (!(typeof row === 'number' && !Number.isFinite(row) && wi === 0)) {
-        throw new Error(`${what}: y: row ${i} is ${row}; expected a class label 0 to ${K - 1}, or ${K} probabilities`);
+        throw new Error(`${what}: y: ${rowName(i)} is ${row}; expected a class label 0 to ${K - 1}, or ${K} probabilities`);
       }
     }
     return { ...inputs, y: { data: yData, shape: [n, K] }, w: { data: wData, shape: [n, 1] } };
@@ -395,29 +475,36 @@ export class Model {
     if (!(Number.isInteger(batchSize) && batchSize >= 1)) throw new Error(`predict: batchSize must be a positive integer, got ${batchSize}`);
     const inputs = this.inputFeed(X, 'predict');
     const n = inputs.X.shape[0];
+    // With targets per step every step is an output row; they are grouped back
+    // per sequence, each trimmed to its real steps, at the end.
+    const steps = this.sequenceOutput ? inputs.X.shape[1] : 1;
+    const lengths = this.sequenceOutput ? this.sequenceLengths(inputs) : null;
+    const N = n * steps;
+    const flatRaw = (raw) => (this.sequenceOutput ? raw.flat() : raw);
+    const group = (list) => (lengths ? lengths.map((L, i) => list.slice(i * steps, i * steps + L)) : list);
     if (!samples) {
-      const out = this.decode(this.forwardRows('forward', inputs, batchSize));
+      const out = this.decode(flatRaw(this.forwardRows('forward', inputs, batchSize)));
       if (returnStd) {
         if (!out.sd) throw new Error('returnStd needs a Gaussian head; this model predicts no noise');
-        return { mean: out.mean, std: out.sd };
+        return { mean: group(out.mean), std: group(out.sd) };
       }
-      return out.mean;
+      return group(out.mean);
     }
     const rng = createRng(seed ?? this.rng.int());
     const { head } = this.loss;
-    const width = ['gaussian', 'logRate', 'logit'].includes(head) ? 1 : this.outputShape[0];
-    const means = new Float64Array(n * width);
-    const epistemic = new Float64Array(n * width);
-    const aleatoric = new Float64Array(n * width);
+    const width = ['gaussian', 'logRate', 'logit'].includes(head) ? 1 : this.outputWidth;
+    const means = new Float64Array(N * width);
+    const epistemic = new Float64Array(N * width);
+    const aleatoric = new Float64Array(N * width);
     for (let s = 0; s < samples; s++) {
       // Masks for every row at once, then chunked: the draws do not depend on batchSize.
       const feed = { ...inputs, ...drawStochastic(this, n, rng, inputs.X.shape[1]) };
-      const raw = this.forwardRows('forwardMC', feed, batchSize);
+      const raw = flatRaw(this.forwardRows('forwardMC', feed, batchSize));
       const { mean, sd } = this.decode(raw);
       const count = s + 1;
       const pastWeight = Math.sqrt(s / count);
       const drawWeight = 1 / Math.sqrt(count);
-      for (let i = 0; i < n; i++) {
+      for (let i = 0; i < N; i++) {
         for (let j = 0; j < width; j++) {
           const index = i * width + j;
           const value = width === 1 ? mean[i] : mean[i][j];
@@ -432,9 +519,9 @@ export class Model {
         if (sd) aleatoric[i] = Math.hypot(pastWeight * aleatoric[i], drawWeight * sd[i]);
       }
     }
-    const shape = (values) => width === 1 ? Array.from(values) : Array.from(
-      { length: n }, (_, i) => Array.from(values.subarray(i * width, (i + 1) * width)),
-    );
+    const shape = (values) => group(width === 1 ? Array.from(values) : Array.from(
+      { length: N }, (_, i) => Array.from(values.subarray(i * width, (i + 1) * width)),
+    ));
     return {
       mean: shape(means),
       std: shape(epistemic.map((spread, i) => Math.hypot(spread, aleatoric[i]))),
@@ -497,7 +584,7 @@ export class Model {
     if (!Array.isArray(x) || x.length !== d) throw new Error(`predictGradient: expected one row of ${d} features`);
     const paramVars = {};
     for (const [k, v] of Object.entries(this.params)) paramVars[k] = variable(v);
-    const k = this.outputShape[0];
+    const k = this.outputWidth;
     const J = jacobian((xv) => reshape(this.forward(paramVars, { X: reshape(xv, [1, d]) }, false), [k]))(x);
     const sd = (j) => (this.yStats ? this.yStats.sd[j] : 1);
     if (this.loss.head === 'gaussian') return J[0].map((g) => g * sd(0));
@@ -544,7 +631,8 @@ export class Model {
   /** Layers, output shapes and parameter counts, as text. */
   summary() {
     const into = this.inputShape.length === 1 ? `${this.inputShape[0]} features` : `sequences [${this.inputShape.map((d) => d ?? 'T').join('×')}]`;
-    const lines = [`${this.name}: ${into} in, ${this.outputShape[0]} out, seed ${this.seed}`];
+    const out = this.sequenceOutput ? `${this.outputWidth} per step` : `${this.outputWidth}`;
+    const lines = [`${this.name}: ${into} in, ${out} out, seed ${this.seed}`];
     const width = Math.max(...this.layers.map((l) => l.name.length), 5);
     for (const t of [...this.tensors].sort((a, b) => a.id - b.id)) {
       if (!t.layer) continue;
@@ -566,7 +654,7 @@ export class Model {
     const tensorIndex = new Map(tensors.map((t, i) => [t, i]));
     const layerJSON = (l) => {
       const j = { type: l.type, name: l.name, config: { ...l.config, name: l.name } };
-      if (l.type === 'concreteDropout') j.inner = layerJSON(l.inner);
+      if (l.type === 'concreteDropout' || l.type === 'bidirectional') j.inner = layerJSON(l.inner);
       return j;
     };
     // nn/1 readers (nn 0.1) know vectors per row and the 0.1 layers; write
@@ -604,6 +692,14 @@ function checkComputed(t, v, n) {
     const hint = t.layer.type === 'lambda' ? '; give the lambda its outputShape' : '';
     throw new Error(`${who}: computed ${shapeText(v.shape)} for a batch of ${n}, but declared ${shapeText(t.shape)} per row${hint}`);
   }
+}
+
+/** Per row, the step each step comes from when the row is read backward: `L − 1 − t`, padding in place. */
+function reverseIndex(feed, lengths) {
+  const [n, T] = feed.X.shape;
+  const data = new Float64Array(n * T);
+  for (let i = 0; i < n; i++) for (let t = 0; t < T; t++) data[i * T + t] = t < lengths[i] ? lengths[i] - 1 - t : t;
+  return { data, shape: [n, T] };
 }
 
 /** Class probabilities from a row of logits. */

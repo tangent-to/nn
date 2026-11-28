@@ -1,5 +1,5 @@
-import { add, concat, matmul, mul, reshape, sigmoid, slice, sub, tanh } from '@tangent.to/grad';
-import { Layer, callable, shapeText } from '../graph.js';
+import { add, concat, gather, matmul, mul, reshape, sigmoid, slice, sub, tanh } from '@tangent.to/grad';
+import { Layer, callable, layerOf, shapeText } from '../graph.js';
 
 /** Gate blocks per cell, in PyTorch's order: GRU r, z, n; LSTM i, f, g, o. */
 const GATES = { gru: 3, lstm: 4 };
@@ -148,3 +148,56 @@ export class Recurrent extends Layer {
 export const gru = (units, config) => callable(new Recurrent('gru', units, config));
 /** An LSTM layer: `nn.lstm(units, { returnSequences })`. @see Recurrent */
 export const lstm = (units, config) => callable(new Recurrent('lstm', units, config));
+
+/**
+ * Both directions of a recurrent layer: `nn.bidirectional(nn.gru(H))`. One
+ * copy of the layer reads each sequence forward, another, with its own
+ * weights, reads it backward, each sequence reversed within its own length so
+ * padding stays at the end. Their outputs are joined on the last axis: `[2H]`,
+ * the forward state at the last step beside the backward one at the first
+ * (PyTorch's `h_n` of a bidirectional layer), or with `returnSequences`
+ * `[T, 2H]`, the backward outputs put back in time order.
+ *
+ * The reversal is a gather with a per-row index of steps the batch carries
+ * (`nn/reverse`), which `inputFeed` adds for a model that has this layer.
+ */
+export class Bidirectional extends Layer {
+  constructor(wrapped, config = {}) {
+    const inner = layerOf(wrapped);
+    if (!(inner instanceof Recurrent)) throw new Error('bidirectional: wraps a recurrent layer, nn.gru or nn.lstm');
+    super('bidirectional', { name: config.name });
+    this.inner = inner;
+  }
+  outputShape(shapes) {
+    const out = this.inner.outputShape(shapes);
+    return [...out.slice(0, -1), 2 * out[out.length - 1]];
+  }
+  build(shapes, rng) {
+    const params = {};
+    for (const direction of ['forward', 'backward']) {
+      for (const [k, v] of Object.entries(this.inner.build(shapes, rng))) params[`${direction}/${k}`] = v;
+    }
+    return params;
+  }
+  compute(params, [x], ctx) {
+    const own = (direction) => Object.fromEntries(Object.entries(params)
+      .filter(([k]) => k.startsWith(`${direction}/`)).map(([k, v]) => [k.slice(direction.length + 1), v]));
+    const fw = this.inner.compute(own('forward'), [x], ctx);
+    const bw = this.inner.compute(own('backward'), [reverse(x, ctx)], ctx);
+    const back = this.inner.config.returnSequences ? reverse(bw, ctx) : bw;
+    return concat([fw, back], { axis: fw.shape.length - 1 });
+  }
+}
+
+/** Each row of `v` (`[n, T, d]`) reversed within its real steps; its own inverse. */
+function reverse(v, ctx) {
+  const steps = ctx.feed['nn/reverse'];
+  if (!steps) throw new Error('bidirectional: the batch has no reversal index; it is built by model.inputFeed');
+  const [n, T, d] = v.shape;
+  // Row i's steps sit at i·T … i·T + T − 1 of the flattened batch.
+  const offsets = { data: Float64Array.from({ length: n }, (_, i) => i * T), shape: [n, 1] };
+  return gather(reshape(v, [n * T, d]), add(steps, offsets));
+}
+
+/** `nn.bidirectional(nn.gru(units, { returnSequences }))`. @see Bidirectional */
+export const bidirectional = (wrapped, config) => callable(new Bidirectional(wrapped, config));

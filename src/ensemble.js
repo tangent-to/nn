@@ -16,6 +16,7 @@
  * @returns {Promise<{ members: import('./model.js').Model[], predict: Function }>}
  */
 export async function ensemble(model, X, y, { members = 5, seeds, fit = {} } = {}) {
+  if (model.sequenceOutput) throw new Error('ensemble: a model with targets per step is not supported in this version');
   const list = [];
   for (let k = 0; k < members; k++) {
     const member = model.clone({ seed: seeds ? seeds[k] : undefined });

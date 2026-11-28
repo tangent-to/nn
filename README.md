@@ -142,9 +142,15 @@ weights, and the LSTM's forget bias at 1. On padded, masked batches they are
 checked against PyTorch's outputs and gradients for each sequence run alone,
 and against the equations written out in base R, in float64.
 
-The model's output is one vector per row: end a stack with a recurrent layer
-that returns its last step. A GRU of 64 units over 100 steps of 10 features
-trains at about 8 seconds per thousand sequences, on one core.
+`nn.bidirectional(nn.gru(H))` reads each sequence both ways, with two sets
+of weights, and joins the two on the last axis.
+
+The output is one vector per row, or one per step: a model whose last layer
+keeps the time axis (`returnSequences: true`, then `dense` per step) takes a
+target at every real step, `y[i]` as long as sequence `i`, any loss included
+`crossEntropy`; `predict` returns one prediction per real step. A GRU of 64
+units over 100 steps of 10 features trains at about 8 seconds per thousand
+sequences, on one core.
 
 The design note, [`docs/DESIGN-0.1.md`](docs/DESIGN-0.1.md), records why
 this is a package of its own, what it borrows from the rest of the suite, the
@@ -152,10 +158,9 @@ two grad releases it depends on, and the order of work.
 
 ## Where it stops
 
-Dense and recurrent networks with one vector output per row. Targets per
-step (sequence to sequence), bidirectional and stateful recurrent layers,
-convolutions, normalization layers, embeddings and a multiclass softmax are
-not there yet; grad 0.4 has the operations they need. See
+Dense and recurrent networks, with an output per row or per step.
+Stateful recurrent layers, convolutions and attention are not there yet;
+grad 0.4 has the operations they need. See
 [`docs/DESIGN-0.2.md`](docs/DESIGN-0.2.md). No GPU. Monte Carlo dropout's intervals are not calibrated on their
 own; the model reports the epistemic and aleatoric parts so a conformal
 factor from held-out residuals can be applied, and `ensemble` is the better

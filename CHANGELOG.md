@@ -38,6 +38,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   activation (on the last axis) for other uses; on the last layer under
   `crossEntropy` it is refused, the loss taking logits.
 - **`nn.layerNorm()`**, PyTorch's layer normalization, per row or per step.
+- **Targets at every step**: a model whose output keeps the time axis takes
+  one target per real step (`y[i]` as long as sequence `i`), with a weight
+  per sequence or per step; padded steps carry no weight. `predict` returns
+  one prediction per real step, Monte Carlo included.
+- **`nn.bidirectional(nn.gru(H))`**, PyTorch's bidirectional layer: each
+  sequence also read backward within its own length, with separate weights,
+  the two joined on the last axis.
 - **`nn.embedding(vocabulary, dim)`**: learned vectors for integer codes, for
   a categorical column (`nn.slice` it out) or a sequence of tokens.
 - `evaluate(X, y, { metrics })` returns `{ loss, ...metrics }`, as `fit`
@@ -64,6 +71,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of a sequence alone and in a padded batch are bit for bit the same, and
   the batch's gradient is the sum of each sequence's alone.
 - Models saved by nn 0.1.2 reload with the same predictions and summary.
+- Bidirectional GRU and LSTM (last step, every step, stacked) and two
+  training objectives with targets per step (MSE, cross-entropy) against
+  PyTorch and base R, each sequence run alone, to 1e-12.
 - Softmax, cross-entropy (labels, probability rows, weights, logits near
   1000), layer normalization and embeddings against PyTorch (values and
   gradients) and base R (values), to 1e-12; an ill-conditioned layer norm

@@ -47,10 +47,13 @@ function gather(t, idx) {
   return { data: out, shape: [idx.length, ...t.shape.slice(1)] };
 }
 
-/** The graph's inputs, `{ X, mask? }`, at rows `idx`. */
+/** The keys of a feed that hold the batch's inputs, one row per example. */
+const INPUT_KEYS = ['X', 'mask', 'nn/reverse'];
+
+/** The graph's inputs, `{ X, mask?, … }`, at rows `idx`. */
 function gatherInputs(inputs, idx) {
-  const out = { X: gather(inputs.X, idx) };
-  if (inputs.mask) out.mask = gather(inputs.mask, idx);
+  const out = {};
+  for (const k of INPUT_KEYS) if (inputs[k]) out[k] = gather(inputs[k], idx);
   return out;
 }
 
@@ -210,7 +213,7 @@ export function* epochs(model, X, y, options = {}) {
   if (sampleWeight && sampleWeight.length !== n) throw new Error('fit: sampleWeight needs one weight per row');
   const rng = model.rng;
   const dataPrint = onCheckpoint || resume
-    ? fingerprint([Xall.X.data, ...(Xall.mask ? [Xall.mask.data] : []), Float64Array.from(yRows.flat(), Number),
+    ? fingerprint([Xall.X.data, ...(Xall.mask ? [Xall.mask.data] : []), Float64Array.from(yRows.flat(Infinity), Number),
       ...(sampleWeight ? [Float64Array.from(sampleWeight, Number)] : [])])
     : null;
   const resumed = resume
@@ -232,16 +235,23 @@ export function* epochs(model, X, y, options = {}) {
   const rowsOf = (idx) => idx.map((i) => yRows[i]);
   const weightsOf = (idx) => (sampleWeight ? idx.map((i) => sampleWeight[i]) : undefined);
 
-  // Target statistics from the training rows that carry a target.
-  if (model.options.normalizeY && !resumed) {
-    const m = yRows[0].length;
+  // Target statistics from the training targets that carry weight: computed
+  // on the targets as the loss sees them (per row, or per real step), then
+  // applied in place, in the order the rows were summed before.
+  const standardize = model.options.normalizeY && !resumed;
+  if (standardize) model.yStats = null;
+  const trainFeed = model.targetFeed(gatherInputs(Xall, trainIdx), rowsOf(trainIdx), weightsOf(trainIdx), 'fit');
+  if (standardize) {
+    const { data: yd } = trainFeed.y;
+    const { data: wd } = trainFeed.w;
+    const m = trainFeed.y.shape.at(-1);
+    const rows = yd.length / m;
     const mean = new Array(m).fill(0), sd = new Array(m).fill(0);
     for (let j = 0; j < m; j++) {
       let s = 0, s2 = 0, cnt = 0;
-      for (const i of trainIdx) {
-        const w = sampleWeight ? sampleWeight[i] : 1;
-        const v = yRows[i][j];
-        if (!(w > 0) || typeof v !== 'number' || !Number.isFinite(v)) continue;
+      for (let r = 0; r < rows; r++) {
+        if (!(wd[r * m + j] > 0)) continue;
+        const v = yd[r * m + j];
         s += v;
         s2 += v ** 2;
         cnt++;
@@ -251,9 +261,10 @@ export function* epochs(model, X, y, options = {}) {
       sd[j] = Math.sqrt(Math.max(s2 / cnt - mean[j] ** 2, 0)) || 1;
     }
     model.yStats = { mean, sd };
+    for (let r = 0; r < rows; r++) {
+      for (let j = 0; j < m; j++) if (wd[r * m + j] > 0) yd[r * m + j] = (yd[r * m + j] - mean[j]) / sd[j];
+    }
   }
-
-  const trainFeed = model.targetFeed(gatherInputs(Xall, trainIdx), rowsOf(trainIdx), weightsOf(trainIdx), 'fit');
   let totalTrainWeight = 0;
   for (let i = 0; i < trainFeed.w.data.length; i++) totalTrainWeight += trainFeed.w.data[i];
   if (!(totalTrainWeight > 0)) throw new Error('fit: total training sampleWeight must be > 0');
@@ -333,6 +344,8 @@ export function* epochs(model, X, y, options = {}) {
   // Validation rows as the caller gave them, for the metrics.
   const valRows = () => (validationData ? validationData[0] : valIdx.map((i) => X[i]));
   const valTargets = () => {
+    // Targets per step go to the metrics as they were given.
+    if (model.sequenceOutput) return validationData ? validationData[1] : rowsOf(valIdx);
     const rows = validationData ? (Array.isArray(validationData[1][0]) ? validationData[1] : validationData[1].map((v) => [v])) : rowsOf(valIdx);
     return rows[0].length === 1 ? rows.map((r) => r[0]) : rows;
   };

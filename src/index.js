@@ -20,7 +20,7 @@ export { Tensor, Layer, input } from './graph.js';
 export { dense, activations } from './layers/dense.js';
 export { concat, slice, add, lambda, flatten } from './layers/structural.js';
 export { dropout, concreteDropout } from './layers/dropout.js';
-export { gru, lstm } from './layers/recurrent.js';
+export { gru, lstm, bidirectional } from './layers/recurrent.js';
 export { layerNorm, embedding } from './layers/normalization.js';
 export { Model, model } from './model.js';
 export { fromJSON, registerLambda, registerLayer } from './serialize.js';
@@ -34,7 +34,7 @@ import { Tensor, Layer, input } from './graph.js';
 import { dense, activations } from './layers/dense.js';
 import { concat, slice, add, lambda, flatten } from './layers/structural.js';
 import { dropout, concreteDropout } from './layers/dropout.js';
-import { gru, lstm } from './layers/recurrent.js';
+import { gru, lstm, bidirectional } from './layers/recurrent.js';
 import { layerNorm, embedding } from './layers/normalization.js';
 import { Model, model } from './model.js';
 import { fromJSON, registerLambda, registerLayer } from './serialize.js';
@@ -45,6 +45,6 @@ import * as losses from './losses.js';
 import * as callbacks from './callbacks.js';
 
 export default {
-  version, Tensor, Layer, input, dense, activations, concat, slice, add, lambda, flatten, dropout, concreteDropout, gru, lstm, layerNorm, embedding,
+  version, Tensor, Layer, input, dense, activations, concat, slice, add, lambda, flatten, dropout, concreteDropout, gru, lstm, bidirectional, layerNorm, embedding,
   Model, model, sequential, fromJSON, registerLambda, registerLayer, ensemble, checkGradients, losses, callbacks,
 };

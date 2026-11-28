@@ -8,14 +8,14 @@ import { Layer, Tensor } from './graph.js';
 import { Dense } from './layers/dense.js';
 import { Add, Concat, Flatten, Lambda, Slice } from './layers/structural.js';
 import { ConcreteDropout, Dropout } from './layers/dropout.js';
-import { Recurrent } from './layers/recurrent.js';
+import { Bidirectional, Recurrent } from './layers/recurrent.js';
 import { Embedding, LayerNorm } from './layers/normalization.js';
 import { Model } from './model.js';
 import { losses } from './losses.js';
 
 const lambdas = new Map();
 const customLayers = new Map();
-const BUILT_IN = new Set(['dense', 'concat', 'slice', 'add', 'flatten', 'dropout', 'concreteDropout', 'gru', 'lstm', 'lambda', 'layerNorm', 'embedding']);
+const BUILT_IN = new Set(['dense', 'concat', 'slice', 'add', 'flatten', 'dropout', 'concreteDropout', 'gru', 'lstm', 'lambda', 'layerNorm', 'embedding', 'bidirectional']);
 
 /**
  * Register a custom layer type so a model using it can reload: `fromConfig`
@@ -48,6 +48,7 @@ function buildLayer(j) {
     case 'gru':
     case 'lstm': return new Recurrent(j.type, c.units, c);
     case 'flatten': return new Flatten(c);
+    case 'bidirectional': return new Bidirectional(buildLayer(j.inner), c);
     case 'layerNorm': return new LayerNorm(c);
     case 'embedding': return new Embedding(c.vocabulary, c.dim, c);
     case 'lambda': {

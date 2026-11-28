@@ -11,14 +11,16 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { mul, sum, valueAndGrad, variable } from '@tangent.to/grad';
 import nn from '../src/index.js';
-import { Recurrent } from '../src/layers/recurrent.js';
+import { Bidirectional, Recurrent } from '../src/layers/recurrent.js';
 import { Dense } from '../src/layers/dense.js';
 import { sequenceTensor } from '../src/model.js';
 
 const load = (name) => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8'));
-const { cases } = load('rnn-cases.json');
+const { cases, trained } = load('rnn-cases.json');
 const torch = load('rnn-torch.json').results;
+const torchTrained = load('rnn-torch.json').trained;
 const R = load('rnn-r.json').results;
+const rTrained = load('rnn-r.json').trained;
 
 const flat = (a) => [].concat(a).flatMap((v) => (Array.isArray(v) ? flat(v) : [v]));
 const worst = (got, want) => {
@@ -34,7 +36,10 @@ const tensor = (t) => ({ data: Float64Array.from(t.data), shape: t.shape.slice()
 
 /** The case's layers, and its parameters keyed `layer<k>/<name>`. */
 function layersOf(c) {
-  const layers = c.layers.map((l) => new Recurrent(l.cell, l.units, { returnSequences: l.returnSequences }));
+  const layers = c.layers.map((l) => {
+    const cell = new Recurrent(l.cell, l.units, { returnSequences: l.returnSequences });
+    return l.bidirectional ? new Bidirectional(cell) : cell;
+  });
   if (c.head) layers.push(new Dense(c.head));
   const params = {};
   c.params.forEach((p, k) => {
@@ -50,7 +55,7 @@ const own = (p, k) => Object.fromEntries(Object.entries(p)
 function forward(layers, p, inputs) {
   let h = inputs.X;
   layers.forEach((layer, k) => {
-    h = layer.compute(own(p, k), [h], { mask: inputs.mask ?? null, training: false });
+    h = layer.compute(own(p, k), [h], { mask: inputs.mask ?? null, feed: inputs, training: false });
   });
   return h;
 }
@@ -58,7 +63,8 @@ function forward(layers, p, inputs) {
 /** The weight tensor for a batch, zero at padded steps. */
 function weightTensor(c, seqs, weights, steps) {
   const lastSeq = c.layers[c.layers.length - 1].returnSequences;
-  const width = c.head ?? c.layers[c.layers.length - 1].units;
+  const last = c.layers[c.layers.length - 1];
+  const width = c.head ?? last.units * (last.bidirectional ? 2 : 1);
   const n = seqs.length;
   if (!lastSeq) return { data: Float64Array.from(weights.flat()), shape: [n, width] };
   const data = new Float64Array(n * steps * width);
@@ -71,6 +77,13 @@ function objective(c, seqs, weights) {
   const { layers, params } = layersOf(c);
   const inputs = sequenceTensor(seqs, [null, c.features], 'test');
   inputs.weight = weightTensor(c, seqs, weights, inputs.X.shape[1]);
+  // The reversal index the model's inputFeed builds: L − 1 − t, padding in place.
+  const T = inputs.X.shape[1];
+  inputs['nn/reverse'] = { data: Float64Array.from({ length: seqs.length * T }, (_, k) => {
+    const L = seqs[Math.floor(k / T)].length;
+    const t = k % T;
+    return t < L ? L - 1 - t : t;
+  }), shape: [seqs.length, T] };
   const f = (p, i) => sum(mul(forward(layers, p, i), i.weight));
   const vars = Object.fromEntries(Object.entries(params).map(([k, v]) => [k, variable(v)]));
   const out = forward(layers, vars, Object.fromEntries(Object.entries(inputs).map(([k, v]) => [k, variable(v)])));
@@ -132,7 +145,10 @@ describe('padding changes nothing', () => {
 function modelOf(c) {
   const x = nn.input([null, c.features]);
   let h = x;
-  for (const l of c.layers) h = nn[l.cell](l.units, { returnSequences: l.returnSequences })(h);
+  for (const l of c.layers) {
+    const cell = nn[l.cell](l.units, { returnSequences: l.returnSequences });
+    h = (l.bidirectional ? nn.bidirectional(cell) : cell)(h);
+  }
   if (c.head) h = nn.dense(c.head)(h);
   const m = nn.model(x, h, { seed: 1 });
   const names = m.layers.map((l) => l.name);
@@ -150,7 +166,8 @@ describe('sequence models', () => {
     it(`${c.name}: predict on ragged sequences matches PyTorch, before and after a save`, () => {
       const m = modelOf(c);
       const want = torch[cases.indexOf(c)].output;
-      const width = c.head ?? c.layers[c.layers.length - 1].units;
+      const last = c.layers[c.layers.length - 1];
+      const width = c.head ?? last.units * (last.bidirectional ? 2 : 1);
       const got = m.predict(c.x);
       expect(worst(got, want)).toBeLessThan(TOL);
       const json = JSON.parse(JSON.stringify(m));
@@ -239,7 +256,8 @@ describe('sequence models', () => {
   it('says what is wrong with a shape', () => {
     expect(() => nn.gru(4)(nn.input(3))).toThrow(/gru: expects a sequence \[steps, features\] per row, got \[3\]; declare the input with nn.input\(\[steps, features\]\)/);
     const x = nn.input([null, 2]);
-    expect(() => nn.model(x, nn.gru(3, { returnSequences: true })(x))).toThrow(/output must be a vector per row, got \[T × 3\]/);
+    const other = nn.lambda((v) => v, { outputShape: [5, 3] })(x);
+    expect(() => nn.model(x, other)).toThrow(/the output must be a vector per row, or per step of the input sequence; got \[5 × 3\] from an input of \[T × 2\]/);
     const m = nn.model(x, nn.dense(1)(nn.gru(3)(x)));
     expect(() => m.predict([[[1, 2], [3]]])).toThrow(/sequence 0, step 1 has 1 values, expected 2 values/);
     expect(() => m.predict([[]])).toThrow(/sequence 0 must be a non-empty array of steps/);
@@ -281,5 +299,71 @@ describe('models saved by nn 0.1', () => {
 
   it('refuses a format newer than it reads, by name', () => {
     expect(() => nn.fromJSON({ format: 'nn/3' })).toThrow(/format nn\/3 is newer than this version of nn reads/);
+  });
+});
+
+describe('targets at every step', () => {
+  const modelOfTrained = (c) => {
+    const m = nn.sequential([nn.input([null, c.features]), nn[c.cell](c.units, { returnSequences: true }), nn.dense(c.outputs)], { loss: c.loss, seed: 1 });
+    const [rnn, head] = m.layers.map((l) => l.name);
+    const params = {};
+    for (const [k, t] of Object.entries(c.params[0])) params[`${rnn}/${k}`] = t;
+    for (const [k, t] of Object.entries(c.params[1])) params[`${head}/${k}`] = t;
+    return m.setParams(params);
+  };
+
+  trained.forEach((c, k) => {
+    it(`${c.name}: the training objective over the real steps and its gradient match PyTorch and R`, () => {
+      const m = modelOfTrained(c);
+      const feed = m.targetFeed(m.inputFeed(c.x, 'test'), c.y, c.sampleWeight, 'test');
+      const { value, gradient } = m.compiled('train')(m.params, feed);
+      expect(Math.abs(value - torchTrained[k].objective)).toBeLessThan(1e-12);
+      expect(Math.abs(value - rTrained[k].objective)).toBeLessThan(1e-12);
+      const [rnn, head] = m.layers.map((l) => l.name);
+      torchTrained[k].grads.forEach((g, layer) => {
+        for (const [name, ref] of Object.entries(g)) {
+          expect(worst(Array.from(gradient[`${[rnn, head][layer]}/${name}`].data), ref.data)).toBeLessThan(TOL);
+        }
+      });
+    });
+  });
+
+  it('fit learns a value per step, predict returns one per real step, and a save keeps it', () => {
+    // The running sum of a sequence, at every step.
+    let s = 77;
+    const u = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296) * 2 - 1;
+    const seqs = Array.from({ length: 120 }, () => Array.from({ length: 1 + Math.floor((u() + 1) * 4) }, () => [u()]));
+    const y = seqs.map((q) => { let acc = 0; return q.map(([v]) => (acc += v)); });
+    const m = nn.sequential([nn.input([null, 1]), nn.gru(8, { returnSequences: true }), nn.dense(1)], { seed: 3, normalizeY: true });
+    expect(m.summary()).toMatch(/1 per step out/);
+    const before = m.evaluate(seqs, y);
+    m.fitSync(seqs, y, { optimizer: 'adam', learningRate: 0.02, epochs: 40, batchSize: 16, validationSplit: 0.1 });
+    expect(m.evaluate(seqs, y)).toBeLessThan(0.05 * before);
+    const p = m.predict(seqs.slice(0, 5));
+    p.forEach((row, i) => expect(row).toHaveLength(seqs[i].length));
+    expect(m.predict([seqs[2]])[0]).toEqual(p[2]);
+    const back = nn.fromJSON(JSON.parse(JSON.stringify(m)));
+    expect(back.predict(seqs.slice(0, 5))).toEqual(p);
+    const mc = m.predict(seqs.slice(0, 3), { samples: 2, seed: 1 });
+    mc.mean.forEach((row, i) => expect(row).toHaveLength(seqs[i].length));
+  });
+
+  it('a class at every step, with weights per step and a missing label', () => {
+    const seqs = [[[1, 0], [0, 1], [1, 1]], [[0, 0]], [[1, 0], [1, 0]]];
+    const y = [[0, 1, 2], [1], [NaN, 0]];
+    const w = [1, 2, [0, 1]];
+    const m = nn.sequential([nn.input([null, 2]), nn.bidirectional(nn.lstm(3, { returnSequences: true })), nn.dense(3)], { loss: 'crossEntropy', seed: 4 });
+    expect(Number.isFinite(m.evaluate(seqs, y, { sampleWeight: w }))).toBe(true);
+    const probs = m.predict(seqs);
+    expect(probs.map((r) => r.length)).toEqual([3, 1, 2]);
+    probs.flat().forEach((r) => expect(r.reduce((a, b) => a + b, 0)).toBeCloseTo(1, 12));
+    expect(nn.checkGradients(m, seqs, [[0, 1, 2], [1], [2, 0]], { perTensor: 4 }).maxRelativeError).toBeLessThan(1e-6);
+  });
+
+  it('says what is wrong with targets per step', () => {
+    const m = nn.sequential([nn.input([null, 1]), nn.gru(2, { returnSequences: true }), nn.dense(1)]);
+    expect(() => m.evaluate([[1, 2], [3]], [[1, 2], [3, 4]])).toThrow(/sequence 1 needs one target per step, 1; got 2/);
+    expect(() => m.evaluate([[1, 2]], [[1, NaN]])).toThrow(/non-finite target NaN at sequence 0, step 1 with positive weight 1/);
+    expect(() => m.evaluate([[1, 2]], [[1, 2]], { sampleWeight: [[1]] })).toThrow(/sampleWeight\[0\] has 1 weights for 2 steps/);
   });
 });

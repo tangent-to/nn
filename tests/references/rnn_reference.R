@@ -62,14 +62,34 @@ run_layer <- function(xs, cell, units, p) {
   out
 }
 
+# Both directions: the backward one runs on the reversed sequence and its
+# outputs are reversed back, so row t holds [forward_t, backward_t].
+run_bidirectional <- function(xs, cell, units, p) {
+  direction <- function(prefix) {
+    q <- p[startsWith(names(p), prefix)]
+    names(q) <- sub(prefix, "", names(q), fixed = TRUE)
+    q
+  }
+  fw <- run_layer(xs, cell, units, direction("forward/"))
+  rev_rows <- rev(seq_len(nrow(xs)))
+  bw <- run_layer(xs[rev_rows, , drop = FALSE], cell, units, direction("backward/"))[rev_rows, , drop = FALSE]
+  cbind(fw, bw)
+}
+
 results <- lapply(spec$cases, function(cs) {
   params <- lapply(cs$params, function(p) lapply(p, tensor))
   outputs <- lapply(cs$x, function(seq) {
     xs <- do.call(rbind, lapply(seq, unlist))
     for (k in seq_along(cs$layers)) {
       layer <- cs$layers[[k]]
-      xs <- run_layer(xs, layer$cell, layer$units, params[[k]])
-      if (!layer$returnSequences) xs <- xs[nrow(xs), , drop = FALSE]
+      if (isTRUE(layer$bidirectional)) {
+        xs <- run_bidirectional(xs, layer$cell, layer$units, params[[k]])
+        # The last output of each direction: forward at the end, backward at the start.
+        if (!layer$returnSequences) xs <- matrix(c(xs[nrow(xs), 1:layer$units], xs[1, layer$units + 1:layer$units]), nrow = 1)
+      } else {
+        xs <- run_layer(xs, layer$cell, layer$units, params[[k]])
+        if (!layer$returnSequences) xs <- xs[nrow(xs), , drop = FALSE]
+      }
     }
     if (!is.null(cs$head)) {
       head <- params[[length(params)]]
@@ -81,9 +101,35 @@ results <- lapply(spec$cases, function(cs) {
   list(name = cs$name, output = outputs)
 })
 
+# A target at every step: the weighted training objective over the real steps.
+trained <- lapply(spec$trained, function(cs) {
+  p <- lapply(cs$params[[1]], tensor)
+  head <- lapply(cs$params[[2]], tensor)
+  num <- 0
+  den <- 0
+  for (i in seq_along(cs$x)) {
+    xs <- do.call(rbind, lapply(cs$x[[i]], unlist))
+    h <- run_layer(xs, cs$cell, cs$units, p)
+    out <- h %*% head$W + matrix(head$b, nrow(h), length(head$b), byrow = TRUE)
+    w <- cs$sampleWeight[[i]]
+    if (cs$loss == "mse") {
+      y <- do.call(rbind, lapply(cs$y[[i]], unlist))
+      num <- num + w * sum((out - y)^2)
+      den <- den + w * length(y)
+    } else {
+      y <- unlist(cs$y[[i]])
+      m <- apply(out, 1, max)
+      ls <- out - m - log(rowSums(exp(out - m)))
+      num <- num - w * sum(ls[cbind(seq_along(y), as.integer(y) + 1)])
+      den <- den + w * length(y)
+    }
+  }
+  list(name = cs$name, objective = num / den)
+})
+
 meta <- list(generator = "rnn_reference.R", R = R.version.string, dtype = "float64")
 writeLines(
-  toJSON(list(meta = meta, results = results), auto_unbox = TRUE, digits = NA, always_decimal = TRUE),
+  toJSON(list(meta = meta, results = results, trained = trained), auto_unbox = TRUE, digits = NA, always_decimal = TRUE),
   file.path(fixtures, "rnn-r.json")
 )
 cat(length(results), "cases written\n")

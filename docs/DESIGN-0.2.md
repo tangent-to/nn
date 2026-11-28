@@ -93,17 +93,27 @@ with the same predictions and summary.
 
 ## 6. Open
 
-- **Targets per step.** A sequence output, `[T, m]` targets, and losses that
-  weight by the mask. `targetFeed` and the losses are per row today.
-- **Bidirectional layers.** Run the reversed sequence. With end padding, each
-  row has to be reversed within its own length: a `gather` with a per-row
-  index.
 - **Stateful layers and an initial state.**
 - **Memory.** A compiled plan keeps a buffer per node for the rows it was
   given. A recurrent layer unrolls to about twenty nodes a step. `predict`
   therefore works in chunks of 128 rows. Validation in `fit` and `evaluate`
   still runs whole: chunking them is exact for the built-in losses, which
   are weighted means, but not for any custom loss.
+
+## 6b. Done since: targets per step, bidirectional layers
+
+- A model's output may keep the input's time axis. `targetFeed` then pads
+  the targets like the inputs. Every step becomes a target row, and a padded
+  step becomes a missing target with weight zero. So the row-level checks,
+  the one-hot labels and every loss's weighted mean apply unchanged.
+  `normalizeY` is computed from those weighted target rows. That is the same
+  sum, in the same order, as the per-row statistics it replaces.
+- `bidirectional` reverses each row within its own length with a `gather`,
+  using a per-row index of steps the batch carries (`nn/reverse`). The index
+  is row-local (`L − 1 − t`, padding in place), and the batch offsets are
+  added in the graph, so chunked `predict` and mini-batches slice it like any
+  input. The reversal is its own inverse, which puts the backward outputs
+  back in time order.
 
 ## 7. Authoring and saving
 
