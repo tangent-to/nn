@@ -2,6 +2,10 @@
  * Epoch callbacks. Each is an object with `onEpochEnd(epoch, logs, ctx)`,
  * where `logs` carries `loss`, `valLoss` when there is validation data, and
  * one key per metric, and `ctx` is `{ model, optimizerOptions, stop }`.
+ *
+ * A callback that keeps state across epochs implements `getState()` and
+ * `setState(state)`, so a training checkpoint carries it and a resumed run
+ * continues exactly; `getState` returns data (numbers, arrays, typed arrays).
  */
 
 /**
@@ -31,6 +35,10 @@ export function earlyStopping({ patience = 10, minDelta = 0, restoreBest = true,
       if (restoreBest && bestParams) ctx.model.setParams(bestParams);
     },
     best: () => best,
+    getState: () => ({ best, wait, bestParams }),
+    setState(state) {
+      ({ best, wait, bestParams } = state);
+    },
   };
 }
 
@@ -58,5 +66,9 @@ export function modelCheckpoint({ monitor } = {}) {
       }
     },
     getBest: () => ({ metric: best, params, epoch }),
+    getState: () => ({ best, params, epoch }),
+    setState(state) {
+      ({ best, params, epoch } = state);
+    },
   };
 }

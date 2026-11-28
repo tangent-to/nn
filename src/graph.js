@@ -90,14 +90,27 @@ export class Layer {
     return null;
   }
 
+  /** How messages name the layer: its type, and its name when it was given one. */
+  get label() {
+    return this.config.name ? `${this.type} "${this.config.name}"` : this.type;
+  }
+
   /** Apply to tensors, recording the application. */
   apply(...inputs) {
     for (const t of inputs) {
       if (!(t instanceof Tensor)) {
-        throw new Error(`${this.type}: expected a tensor, got ${typeof t}. Layers apply to the output of nn.input() or of another layer.`);
+        throw new Error(`${this.label}: expected a tensor, got ${typeof t}. Layers apply to the output of nn.input() or of another layer.`);
       }
     }
-    return new Tensor(this.outputShape(inputs.map((t) => t.shape)), this, inputs);
+    let shape;
+    try {
+      shape = this.outputShape(inputs.map((t) => t.shape));
+    } catch (error) {
+      // Messages start with the type; put the given name there too.
+      const own = `${this.type}: `;
+      throw new Error(error.message.startsWith(own) ? `${this.label}: ${error.message.slice(own.length)}` : `${this.label}: ${error.message}`);
+    }
+    return new Tensor(shape, this, inputs);
   }
 }
 

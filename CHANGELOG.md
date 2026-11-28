@@ -21,6 +21,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   last axis: a `dense` layer applies at every step.
 - `predict(X, { batchSize })`, 128 rows at a time by default. The values do
   not depend on it, Monte Carlo draws included.
+- **`nn.sequential([nn.input(shape), ...layers], options)`**: the functional
+  model of a plain stack, with the same summary and the same saved form.
+  `nn.flatten()` turns a sequence of fixed length into a vector.
+- **Training checkpoints.** `fit(X, y, { onCheckpoint, checkpointEvery })`
+  hands over the run's state as JSON data; `fit(X, y, { resume })` continues
+  from it to the weights and history the uninterrupted run reaches, bit for
+  bit, and refuses other data or settings. `earlyStopping` and
+  `modelCheckpoint` carry their state; a custom callback does with
+  `getState` and `setState`.
+- **Custom layers reload**: `nn.registerLayer(type, fromConfig)`.
+- `evaluate(X, y, { metrics })` returns `{ loss, ...metrics }`, as `fit`
+  logs them for validation data.
+- Shape errors name the layer: its given name, its position in a
+  `sequential`, and, when a layer computes another shape than it declared,
+  both shapes.
 
 ### Changed
 - Requires grad 0.4.
@@ -40,6 +55,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of a sequence alone and in a padded batch are bit for bit the same, and
   the batch's gradient is the sum of each sequence's alone.
 - Models saved by nn 0.1.2 reload with the same predictions and summary.
+- A run interrupted and resumed through a JSON checkpoint ends with the same
+  weights and history as the uninterrupted run, for Adam with dropout, a
+  validation split, early stopping and a learning-rate schedule; for L-BFGS;
+  and for a GRU over ragged sequences. Leaving out any one piece of the saved
+  state (generator, moments, order, rate, callbacks, data check) fails a test.
 
 ## [0.1.2] - 2026-11-27
 

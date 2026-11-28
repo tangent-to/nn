@@ -85,7 +85,8 @@ function resolveLoss(loss) {
   throw new Error('loss: expected a function or the name of a built-in loss');
 }
 
-const RECURRENT = new Set(['gru', 'lstm']);
+/** Layer types nn 0.1 rebuilds; a model with any other is written as nn/2. */
+const NN1_TYPES = new Set(['dense', 'concat', 'slice', 'add', 'lambda', 'dropout', 'concreteDropout']);
 
 export class Model {
   /**
@@ -210,7 +211,9 @@ export class Model {
     for (const t of this.tensors) {
       if (!t.layer) continue;
       const ctx = { training, feed: feedVars, name: t.layer.name, n, mask: feedVars.mask ?? null };
-      values.set(t.id, t.layer.compute(this.layerParams(paramVars, t.layer), t.inputs.map((i) => values.get(i.id)), ctx));
+      const v = t.layer.compute(this.layerParams(paramVars, t.layer), t.inputs.map((i) => values.get(i.id)), ctx);
+      checkComputed(t, v, n);
+      values.set(t.id, v);
     }
     return values.get(this.output.id);
   }
@@ -252,10 +255,21 @@ export class Model {
     return runFitSync(this, X, y, options);
   }
 
-  /** The loss on `(X, y)` in inference mode, on the standardized scale when `normalizeY`. */
-  evaluate(X, y, { sampleWeight } = {}) {
+  /**
+   * The loss on `(X, y)` in inference mode, on the standardized scale when
+   * `normalizeY`. With `metrics`, the same `{ name: (yTrue, yPred) => number }`
+   * map `fit` takes, `{ loss, ...metrics }`, the metrics on the prediction
+   * scale, as `fit` logs them for validation data.
+   */
+  evaluate(X, y, { sampleWeight, metrics } = {}) {
     const feed = this.targetFeed(this.inputFeed(X, 'evaluate'), y, sampleWeight, 'evaluate');
-    return this.compiled('eval').value(this.params, feed);
+    const loss = this.compiled('eval').value(this.params, feed);
+    if (!metrics) return loss;
+    const pred = this.predict(X);
+    const yTrue = y.map((v) => (Array.isArray(v) && v.length === 1 ? v[0] : v));
+    const out = { loss };
+    for (const [k, fn] of Object.entries(metrics)) out[k] = fn(yTrue, pred);
+    return out;
   }
 
   /** The inputs plus `{ y, w }` for a loss, with `y` standardized when the model does that. */
@@ -507,7 +521,7 @@ export class Model {
     };
     // nn/1 readers (nn 0.1) know vectors per row and the 0.1 layers; write
     // nn/2 only for a model they could not rebuild.
-    const v2 = tensors.some((t) => t.shape.length !== 1) || this.layers.some((l) => RECURRENT.has(l.type));
+    const v2 = tensors.some((t) => t.shape.length !== 1) || this.layers.some((l) => !NN1_TYPES.has(l.type));
     return {
       format: v2 ? 'nn/2' : 'nn/1',
       name: this.name,
@@ -519,6 +533,25 @@ export class Model {
       params: Object.fromEntries(Object.entries(this.params).map(([k, v]) => [k, { data: Array.from(v.data), shape: v.shape }])),
       yStats: this.yStats,
     };
+  }
+}
+
+/**
+ * A layer's result must be a Var of the shape it declared, per row. Caught
+ * here, by name, rather than as a mismatch three layers further on: a lambda
+ * without its `outputShape`, or a custom layer whose `outputShape` and
+ * `compute` disagree.
+ */
+function checkComputed(t, v, n) {
+  const who = `${t.layer.name} (${t.layer.type})`;
+  if (!v || !Array.isArray(v.shape) || !(v.data instanceof Float64Array)) {
+    throw new Error(`${who}: compute must return a grad Var, got ${v === null ? 'null' : typeof v}`);
+  }
+  const row = v.shape.slice(1);
+  const fits = v.shape[0] === n && row.length === t.shape.length && row.every((d, i) => t.shape[i] === null || t.shape[i] === d);
+  if (!fits) {
+    const hint = t.layer.type === 'lambda' ? '; give the lambda its outputShape' : '';
+    throw new Error(`${who}: computed ${shapeText(v.shape)} for a batch of ${n}, but declared ${shapeText(t.shape)} per row${hint}`);
   }
 }
 

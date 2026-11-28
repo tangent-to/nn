@@ -6,13 +6,28 @@
 
 import { Layer, Tensor } from './graph.js';
 import { Dense } from './layers/dense.js';
-import { Add, Concat, Lambda, Slice } from './layers/structural.js';
+import { Add, Concat, Flatten, Lambda, Slice } from './layers/structural.js';
 import { ConcreteDropout, Dropout } from './layers/dropout.js';
 import { Recurrent } from './layers/recurrent.js';
 import { Model } from './model.js';
 import { losses } from './losses.js';
 
 const lambdas = new Map();
+const customLayers = new Map();
+const BUILT_IN = new Set(['dense', 'concat', 'slice', 'add', 'flatten', 'dropout', 'concreteDropout', 'gru', 'lstm', 'lambda']);
+
+/**
+ * Register a custom layer type so a model using it can reload: `fromConfig`
+ * receives the config the layer wrote (`layer.config`, its name included)
+ * and returns the layer. Parameters are restored by the model afterwards.
+ * @param {string} type - the `type` the layer passes to `super`
+ * @param {(config: Object) => Layer} fromConfig
+ */
+export function registerLayer(type, fromConfig) {
+  if (typeof type !== 'string' || !type || typeof fromConfig !== 'function') throw new Error('registerLayer(type, fromConfig)');
+  if (BUILT_IN.has(type)) throw new Error(`registerLayer: "${type}" is a built-in layer type`);
+  customLayers.set(type, fromConfig);
+}
 
 /** Register a function so a model with a lambda layer of that name can reload. */
 export function registerLambda(name, fn) {
@@ -31,12 +46,23 @@ function buildLayer(j) {
     case 'concreteDropout': return new ConcreteDropout(buildLayer(j.inner), c);
     case 'gru':
     case 'lstm': return new Recurrent(j.type, c.units, c);
+    case 'flatten': return new Flatten(c);
     case 'lambda': {
       const fn = lambdas.get(c.fnName);
       if (!fn) throw new Error(`fromJSON: the lambda layer "${j.name}" needs its function "${c.fnName}" registered with nn.registerLambda first`);
       return new Lambda(fn, { ...c, fnName: c.fnName });
     }
-    default: throw new Error(`fromJSON: unknown layer type "${j.type}"`);
+    default: {
+      const make = customLayers.get(j.type);
+      if (!make) {
+        throw new Error(`fromJSON: unknown layer type "${j.type}". A custom layer reloads once registered: nn.registerLayer("${j.type}", (config) => new YourLayer(config))`);
+      }
+      const layer = make({ ...c });
+      if (!(layer instanceof Layer) || layer.type !== j.type) {
+        throw new Error(`fromJSON: the function registered for "${j.type}" must return a layer of that type`);
+      }
+      return layer;
+    }
   }
 }
 

@@ -105,7 +105,40 @@ with the same predictions and summary.
   still runs whole: chunking them is exact for the built-in losses, which
   are weighted means, but not for any custom loss.
 
-## 7. Validation
+## 7. Authoring and saving
+
+- `sequential` writes the chaining and returns the functional model, so a
+  stack has one implementation, one summary and one saved form.
+- Shape errors are raised where the layer is applied and carry its label:
+  `gru "encoder": ...`, or `sequential: layer 2, gru: ...`. The first
+  forward pass also checks every layer's result against its declared shape.
+  That check is what catches a lambda or a custom layer whose `compute` and
+  `outputShape` disagree, before the mismatch surfaces further down.
+- Custom layers reload through `registerLayer(type, fromConfig)`. The model
+  restores the parameters afterwards, so `fromConfig` only rebuilds the
+  configuration.
+- Training checkpoints. DESIGN-0.1 section 7 left them out. They are in,
+  with a test that makes them a guarantee rather than a convenience: a run
+  interrupted and resumed through JSON must end bit for bit where the
+  uninterrupted run ends. Exactness needs everything a later epoch reads:
+  - the parameters and target scaling;
+  - the optimizer's moments;
+  - the random generator's position (proba 0.2.4's `getState`);
+  - the split;
+  - the shuffle order, which each epoch shuffles further rather than drawing
+    afresh;
+  - the learning rate a schedule left;
+  - the history;
+  - the callbacks' state.
+
+  L-BFGS restarts its memory every chunk of ten iterations, so a chunk
+  boundary is a clean resume point.
+
+  A fingerprint of the data, together with the optimizer, the batch size
+  and the shuffle setting, refuses a resume that could not be exact. An
+  abort is not saved as a stop; an early stop is.
+
+## 8. Validation
 
 - `tests/references/rnn_reference.py`: ten stacks (GRU, LSTM, two stacked
   layers of each, GRU into LSTM, a dense head, equal and ragged lengths, up to

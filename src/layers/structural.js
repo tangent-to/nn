@@ -1,4 +1,4 @@
-import { add as gradAdd, concat as gradConcat, slice as gradSlice } from '@tangent.to/grad';
+import { add as gradAdd, concat as gradConcat, reshape as gradReshape, slice as gradSlice } from '@tangent.to/grad';
 import { Layer, callable, shapeText } from '../graph.js';
 
 /** Every axis but the last must agree, for the layers that work on features. */
@@ -88,7 +88,28 @@ export class Lambda extends Layer {
   }
 }
 
+/**
+ * Flatten a row to a vector: `[T, F]` becomes `[T·F]`, the steps one after
+ * the other. Needs a fixed number of steps; a vector row passes unchanged.
+ */
+export class Flatten extends Layer {
+  constructor(config = {}) {
+    super('flatten', { name: config.name });
+  }
+  outputShape([shape]) {
+    if (shape.some((d) => d === null)) {
+      throw new Error(`flatten: needs a fixed number of steps, got ${shapeText(shape)}; declare the input as nn.input([steps, features]) with steps a number, or end with a recurrent layer instead`);
+    }
+    return [shape.reduce((a, b) => a * b, 1)];
+  }
+  compute(_p, [x]) {
+    if (x.shape.length === 2) return x;
+    return gradReshape(x, [x.shape[0], x.data.length / x.shape[0]]);
+  }
+}
+
 export const concat = (tensors, config) => callable(new Concat(config))(...tensors);
 export const slice = (tensor, start, size, config) => callable(new Slice(start, size, config))(tensor);
 export const add = (tensors, config) => callable(new Add(config))(...tensors);
 export const lambda = (fn, config) => callable(new Lambda(fn, config));
+export const flatten = (config) => callable(new Flatten(config));

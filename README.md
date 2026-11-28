@@ -38,9 +38,11 @@ JSON.stringify(model);                     // architecture + weights, for an app
 of the Var; `concat`, `slice`, `add` (a residual connection); `dropout(rate)`;
 `concreteDropout(denseLayer, { perFeature, temperature, priorLengthScale })`,
 which learns its rate, one per input feature with `perFeature`, a relevance
-per variable; `gru(units)` and `lstm(units)` over sequences; `lambda(fn)`,
-the escape hatch, a function of the input Var in grad ops. A layer applied
-twice shares its weights.
+per variable; `gru(units)` and `lstm(units)` over sequences; `flatten()`;
+`lambda(fn)`, the escape hatch, a function of the input Var in grad ops. A
+layer applied twice shares its weights. A plain stack is
+`nn.sequential([nn.input(4), nn.dense(16, { activation: 'relu' }), nn.dense(1)], options)`:
+the same model the functional API builds, saved the same way.
 
 **Losses.** `mse`, `mae`, `huber(delta)`, and the likelihood losses over
 proba's densities: `gaussianNLL` on a `[mean, log sd]` output, `studentTNLL({
@@ -57,8 +59,55 @@ schedule, and a non-finite loss that says what usually causes it.
 
 **Around the model.** `clone()` for a cross-validation fold or a bootstrap
 refit; `ensemble(model, X, y, { members })`; `checkGradients(model, X, y)`
-for whoever writes a loss or a lambda layer; `summary()`; `toJSON` and
-`fromJSON`.
+for whoever writes a loss or a lambda layer; `evaluate(X, y, { metrics })`;
+`summary()`; `toJSON` and `fromJSON`.
+
+## Saving
+
+Two things can be saved, with two guarantees.
+
+- **The model, for predictions.** `JSON.stringify(model)` writes the
+  architecture, the weights and the target scaling; `nn.fromJSON` rebuilds a
+  model that predicts the same values, bit for bit. A dense model is written
+  as `nn/1`, which nn 0.1 reads; one with sequences or newer layers as `nn/2`.
+- **A training run, to resume.** `fit(X, y, { onCheckpoint })` hands over, at
+  the end of every epoch (or every `checkpointEvery`), the run's state as
+  JSON data: the model, the optimizer's moments, the random generator's
+  position, the train/validation split, the shuffle order, the history and
+  the callbacks' state. After a crash or an `AbortSignal`,
+
+  ```js
+  const model = nn.fromJSON(checkpoint.model);
+  await model.fit(X, y, { ...sameOptions, resume: checkpoint });
+  ```
+
+  continues to exactly the weights and history the uninterrupted run would
+  have reached: same data, same optimizer and batch size, freshly made
+  callbacks of the same kinds (a resume on anything else is refused). A
+  callback with state of its own implements `getState` and `setState`.
+
+## Custom layers
+
+A layer is a class with `outputShape`, `build` for its parameters, and
+`compute` in grad ops:
+
+```js
+import { mul } from '@tangent.to/grad';
+
+class Scale extends nn.Layer {
+  constructor(config = {}) { super('scale', { name: config.name }); }
+  outputShape([shape]) { return shape.slice(); }
+  build([shape]) { const d = shape.at(-1); return { s: { data: new Float64Array(d).fill(1), shape: [d] } }; }
+  compute(params, [x]) { return mul(x, params.s); }
+}
+
+const model = nn.sequential([nn.input(3), new Scale(), nn.dense(1)]);
+nn.registerLayer('scale', (config) => new Scale(config)); // so fromJSON can rebuild it
+```
+
+A layer whose `compute` returns another shape than its `outputShape`
+declared is stopped at the first pass, by name, as is a shape a layer cannot
+take when it is applied.
 
 ## Sequences
 

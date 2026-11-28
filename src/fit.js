@@ -14,6 +14,7 @@
 import { adamStep, gradientStep, lbfgs, momentumStep, rmspropStep } from '@tangent.to/opt';
 
 const STEPS = { adam: adamStep, sgd: gradientStep, momentum: momentumStep, rmsprop: rmspropStep };
+const CHECKPOINT = 'nn-checkpoint/1';
 const LBFGS_CHUNK = 10;
 
 /**
@@ -96,6 +97,65 @@ export function fitSync(model, X, y, options = {}) {
   return step.value;
 }
 
+/** Plain JSON for optimizer and callback state: typed arrays tagged, infinities spelled out. */
+export function toPlain(v) {
+  if (v instanceof Float64Array) return { f64: Array.from(v) };
+  if (typeof v === 'number' && !Number.isFinite(v)) return { num: String(v) };
+  if (Array.isArray(v)) return v.map(toPlain);
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, toPlain(x)]));
+  return v;
+}
+
+/** The inverse of {@link toPlain}. */
+export function fromPlain(v) {
+  if (Array.isArray(v)) return v.map(fromPlain);
+  if (v && typeof v === 'object') {
+    if (Array.isArray(v.f64) && Object.keys(v).length === 1) return Float64Array.from(v.f64);
+    if (typeof v.num === 'string' && Object.keys(v).length === 1) return Number(v.num);
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fromPlain(x)]));
+  }
+  return v;
+}
+
+/** FNV-1a over the bits of the training data, so a resume on other data is refused. */
+function fingerprint(arrays) {
+  let h = 0x811c9dc5;
+  for (const a of arrays) {
+    const words = new Uint32Array(a.buffer, a.byteOffset, a.length * 2);
+    for (let i = 0; i < words.length; i++) h = Math.imul(h ^ words[i], 16777619) >>> 0;
+    h = Math.imul(h ^ a.length, 16777619) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+}
+
+/** Check a checkpoint against this run, and read it. */
+function readCheckpoint(ckpt, model, run) {
+  if (!ckpt || ckpt.format !== CHECKPOINT) throw new Error('fit: resume expects a checkpoint that fit passed to onCheckpoint');
+  for (const key of ['optimizer', 'batchSize', 'shuffle']) {
+    if (ckpt[key] !== run[key]) {
+      throw new Error(`fit: the checkpoint was written with ${key} ${JSON.stringify(ckpt[key])}, this run has ${JSON.stringify(run[key])}; resume with the options it was written with`);
+    }
+  }
+  if (ckpt.n !== run.n || ckpt.data !== run.data) {
+    throw new Error('fit: the data differ from the checkpoint\'s (rows, values, targets or weights); resume on the data it was written on');
+  }
+  if (ckpt.callbacks.length !== run.callbacks.length) {
+    throw new Error(`fit: the checkpoint has state for ${ckpt.callbacks.length} callbacks, this run has ${run.callbacks.length}; pass the same callbacks, freshly made`);
+  }
+  run.callbacks.forEach((cb, i) => {
+    if (ckpt.callbacks[i] !== null && typeof cb.setState !== 'function') {
+      throw new Error(`fit: callback ${i} has saved state but no setState; pass the same callbacks as when the checkpoint was written`);
+    }
+  });
+  model.setParams(ckpt.model.params);
+  model.yStats = ckpt.model.yStats ?? null;
+  model.rng.setState(ckpt.rng);
+  run.callbacks.forEach((cb, i) => {
+    if (ckpt.callbacks[i] !== null) cb.setState(fromPlain(ckpt.callbacks[i]));
+  });
+  return ckpt;
+}
+
 function nonFinite(loss, epoch) {
   return new Error(
     `fit: the loss is ${loss} at epoch ${epoch}. Usual causes: a learning rate too high, ` +
@@ -127,6 +187,12 @@ function nonFinite(loss, epoch) {
  * @param {number} [options.precision=1] - τ in the concrete dropout regularizers
  * @param {boolean} [options.verbose=false]
  * @param {Object} [options.optimizerOptions] - passed to the update rule (beta1, momentum, decay, ...)
+ * @param {(checkpoint: Object, epoch: number) => void} [options.onCheckpoint] - receives, at the end
+ *   of an epoch, the training state as JSON data: the model, the optimizer's state, the random
+ *   generator's position, the split, the shuffle order, the history and the callbacks' state
+ * @param {number} [options.checkpointEvery=1] - epochs between checkpoints; the last epoch always has one
+ * @param {Object} [options.resume] - a checkpoint to continue from, with the same data, optimizer,
+ *   batch size and callbacks; `epochs` is the total, counted from the start of the first run
  * @returns {Generator<void, { loss: number[], valLoss?: number[], epochs: number, stopped: string|null }>}
  */
 export function* epochs(model, X, y, options = {}) {
@@ -134,18 +200,30 @@ export function* epochs(model, X, y, options = {}) {
     optimizer = 'adam', learningRate = 1e-3, epochs = 100, batchSize = 32, sampleWeight,
     validationSplit = 0, validationData, shuffle: doShuffle = true, clipNorm, metrics = {},
     callbacks = [], onEpochEnd, signal, precision = 1, verbose = false, optimizerOptions = {},
+    onCheckpoint, checkpointEvery = 1, resume,
   } = options;
+  if (!(Number.isInteger(checkpointEvery) && checkpointEvery >= 1)) throw new Error('fit: checkpointEvery must be a positive integer');
   const Xall = model.inputFeed(X, 'fit: X');
   const n = Xall.X.shape[0];
   const yRows = Array.isArray(y[0]) ? y : y.map((v) => [v]);
   if (yRows.length !== n) throw new Error(`fit: ${n} rows of X but ${yRows.length} of y`);
   if (sampleWeight && sampleWeight.length !== n) throw new Error('fit: sampleWeight needs one weight per row');
   const rng = model.rng;
+  const dataPrint = onCheckpoint || resume
+    ? fingerprint([Xall.X.data, ...(Xall.mask ? [Xall.mask.data] : []), Float64Array.from(yRows.flat(), Number),
+      ...(sampleWeight ? [Float64Array.from(sampleWeight, Number)] : [])])
+    : null;
+  const resumed = resume
+    ? readCheckpoint(resume, model, { optimizer, batchSize, shuffle: doShuffle, n, data: dataPrint, callbacks })
+    : null;
 
   // Train / validation rows.
   let trainIdx = Array.from({ length: n }, (_, i) => i);
   let valIdx = [];
-  if (validationSplit > 0) {
+  if (resumed) {
+    trainIdx = resumed.split.train.slice();
+    valIdx = resumed.split.val.slice();
+  } else if (validationSplit > 0) {
     shuffle(trainIdx, rng);
     const nv = Math.max(1, Math.round(validationSplit * n));
     valIdx = trainIdx.slice(0, nv);
@@ -155,7 +233,7 @@ export function* epochs(model, X, y, options = {}) {
   const weightsOf = (idx) => (sampleWeight ? idx.map((i) => sampleWeight[i]) : undefined);
 
   // Target statistics from the training rows that carry a target.
-  if (model.options.normalizeY) {
+  if (model.options.normalizeY && !resumed) {
     const m = yRows[0].length;
     const mean = new Array(m).fill(0), sd = new Array(m).fill(0);
     for (let j = 0; j < m; j++) {
@@ -193,14 +271,38 @@ export function* epochs(model, X, y, options = {}) {
   const nTrain = trainIdx.length;
   const regFeed = model.hasRegularizers ? { 'nn/invTauN': 1 / (precision * nTrain) } : {};
 
-  const history = { loss: [], epochs: 0, stopped: null };
-  if (valFeed) history.valLoss = [];
-  for (const k of Object.keys(metrics)) history[k] = [];
-  const optOpts = { learningRate, ...optimizerOptions };
-  let stopReason = null;
+  const history = resumed ? fromPlain(resumed.history) : { loss: [], epochs: 0, stopped: null };
+  if (!resumed) {
+    if (valFeed) history.valLoss = [];
+    for (const k of Object.keys(metrics)) history[k] = [];
+  }
+  // A schedule may have changed the rate; the checkpoint's is the one in force.
+  const optOpts = resumed ? fromPlain(resumed.optimizerOptions) : { learningRate, ...optimizerOptions };
+  let stopReason = resumed ? resumed.stopped : null;
+  // What the optimizer branch adds to a checkpoint: the order and the update
+  // rule's state, or L-BFGS's iteration count.
+  let branchState = () => ({});
+  const checkpoint = (nextEpoch) => ({
+    format: CHECKPOINT,
+    epoch: nextEpoch,
+    optimizer,
+    batchSize,
+    shuffle: doShuffle,
+    n,
+    data: dataPrint,
+    model: model.toJSON(),
+    rng: rng.getState(),
+    split: { train: trainIdx.slice(), val: valIdx.slice() },
+    optimizerOptions: toPlain(optOpts),
+    history: toPlain(history),
+    callbacks: callbacks.map((cb) => (typeof cb.getState === 'function' ? toPlain(cb.getState()) : null)),
+    // An abort is the reason to resume, not a reason to stay stopped.
+    stopped: stopReason === 'aborted' ? null : stopReason,
+    ...branchState(),
+  });
   const ctx = { model, optimizerOptions: optOpts, stop: (why = 'stopped by a callback') => { stopReason = why; } };
 
-  const endOfEpoch = (epoch, loss) => {
+  const endOfEpoch = (epoch, loss, last) => {
     const logs = { loss };
     if (valFeed) logs.valLoss = model.compiled('eval').value(model.params, { ...valFeed, ...regFeed });
     if (valFeed && Object.keys(metrics).length) {
@@ -217,8 +319,17 @@ export function* epochs(model, X, y, options = {}) {
     onEpochEnd?.(epoch, logs, ctx);
     if (verbose) console.log(`epoch ${epoch + 1}: loss ${loss.toFixed(4)}${logs.valLoss !== undefined ? `, val ${logs.valLoss.toFixed(4)}` : ''}`);
     if (signal?.aborted) stopReason = 'aborted';
+    // After every callback, so their state and a schedule's rate are this epoch's.
+    if (onCheckpoint && ((epoch + 1) % checkpointEvery === 0 || last || stopReason)) onCheckpoint(checkpoint(epoch + 1), epoch);
     return stopReason;
   };
+  const finish = () => {
+    history.stopped = stopReason;
+    for (const cb of callbacks) cb.onTrainEnd?.(ctx);
+    return history;
+  };
+  // A checkpoint written as the run stopped (early stopping, convergence) ends here too.
+  if (stopReason) return finish();
   // Validation rows as the caller gave them, for the metrics.
   const valRows = () => (validationData ? validationData[0] : valIdx.map((i) => X[i]));
   const valTargets = () => {
@@ -252,29 +363,33 @@ export function* epochs(model, X, y, options = {}) {
       return { value: r.value, gradient: flatten(r.gradient) };
     };
     let x = flatten(model.params);
-    let done = 0;
-    let epoch = 0;
+    // L-BFGS restarts its memory every chunk, so a chunk boundary is a
+    // clean place to stop and resume: the iterate and the count are the state.
+    let done = resumed ? resumed.lbfgsDone : 0;
+    let epoch = resumed ? resumed.epoch : 0;
+    let converged = false;
+    branchState = () => ({ lbfgsDone: done, ...(converged ? { stopped: 'converged' } : {}) });
     while (done < epochs) {
       const chunk = Math.min(LBFGS_CHUNK, epochs - done);
       const res = lbfgs(f, x, { maxIter: chunk, tol: options.tol ?? 1e-6, ...optimizerOptions });
       x = res.x;
       write(x);
       done += Math.max(1, res.iterations);
-      const why = endOfEpoch(epoch++, res.fx);
+      converged = res.converged;
+      const why = endOfEpoch(epoch++, res.fx, done >= epochs || converged);
       yield;
       if (why || signal?.aborted) { stopReason = stopReason ?? 'aborted'; break; }
-      if (res.converged) { stopReason = 'converged'; break; }
+      if (converged) { stopReason = 'converged'; break; }
     }
-    history.stopped = stopReason;
-    for (const cb of callbacks) cb.onTrainEnd?.(ctx);
-    return history;
+    return finish();
   }
 
   const update = STEPS[optimizer];
   if (!update) throw new Error(`fit: unknown optimizer "${optimizer}"; one of ${Object.keys(STEPS).join(', ')}, lbfgs`);
-  const state = {};
-  const order = Array.from({ length: nTrain }, (_, i) => i);
-  for (let epoch = 0; epoch < epochs; epoch++) {
+  const state = resumed ? fromPlain(resumed.optimizerState) : {};
+  const order = resumed ? resumed.order.slice() : Array.from({ length: nTrain }, (_, i) => i);
+  branchState = () => ({ order: order.slice(), optimizerState: toPlain(state) });
+  for (let epoch = resumed ? resumed.epoch : 0; epoch < epochs; epoch++) {
     if (doShuffle) shuffle(order, rng);
     let lossSum = 0;
     let weightSum = 0;
@@ -298,11 +413,9 @@ export function* epochs(model, X, y, options = {}) {
       lossSum += value * batchWeight;
       weightSum += batchWeight;
     }
-    const why = endOfEpoch(epoch, lossSum / weightSum);
+    const why = endOfEpoch(epoch, lossSum / weightSum, epoch === epochs - 1);
     yield;
     if (why || signal?.aborted) { stopReason = stopReason ?? 'aborted'; break; }
   }
-  history.stopped = stopReason;
-  for (const cb of callbacks) cb.onTrainEnd?.(ctx);
-  return history;
+  return finish();
 }

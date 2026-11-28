@@ -18,11 +18,12 @@
 export const version = '0.1.2';
 export { Tensor, Layer, input } from './graph.js';
 export { dense, activations } from './layers/dense.js';
-export { concat, slice, add, lambda } from './layers/structural.js';
+export { concat, slice, add, lambda, flatten } from './layers/structural.js';
 export { dropout, concreteDropout } from './layers/dropout.js';
 export { gru, lstm } from './layers/recurrent.js';
 export { Model, model } from './model.js';
-export { fromJSON, registerLambda } from './serialize.js';
+export { fromJSON, registerLambda, registerLayer } from './serialize.js';
+export { sequential } from './sequential.js';
 export { ensemble } from './ensemble.js';
 export { checkGradients } from './check.js';
 export * as losses from './losses.js';
@@ -30,17 +31,18 @@ export * as callbacks from './callbacks.js';
 
 import { Tensor, Layer, input } from './graph.js';
 import { dense, activations } from './layers/dense.js';
-import { concat, slice, add, lambda } from './layers/structural.js';
+import { concat, slice, add, lambda, flatten } from './layers/structural.js';
 import { dropout, concreteDropout } from './layers/dropout.js';
 import { gru, lstm } from './layers/recurrent.js';
 import { Model, model } from './model.js';
-import { fromJSON, registerLambda } from './serialize.js';
+import { fromJSON, registerLambda, registerLayer } from './serialize.js';
+import { sequential } from './sequential.js';
 import { ensemble } from './ensemble.js';
 import { checkGradients } from './check.js';
 import * as losses from './losses.js';
 import * as callbacks from './callbacks.js';
 
 export default {
-  version, Tensor, Layer, input, dense, activations, concat, slice, add, lambda, dropout, concreteDropout, gru, lstm,
-  Model, model, fromJSON, registerLambda, ensemble, checkGradients, losses, callbacks,
+  version, Tensor, Layer, input, dense, activations, concat, slice, add, lambda, flatten, dropout, concreteDropout, gru, lstm,
+  Model, model, sequential, fromJSON, registerLambda, registerLayer, ensemble, checkGradients, losses, callbacks,
 };
