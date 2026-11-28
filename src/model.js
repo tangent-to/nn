@@ -8,7 +8,7 @@ import { add, compile, jacobian, reshape, variable } from '@tangent.to/grad';
 import { createRng } from '@tangent.to/proba';
 import { Layer, Tensor, shapeText } from './graph.js';
 import { fit as runFit, fitSync as runFitSync, drawStochastic } from './fit.js';
-import { losses as builtinLosses, mse } from './losses.js';
+import { NN1_LOSSES, losses as builtinLosses, mse } from './losses.js';
 
 /** Rows as a tensor `{ data, shape: [n, d] }`, checking rectangularity. */
 export function rowsTensor(X, d, what) {
@@ -112,6 +112,12 @@ export class Model {
     this.loss = resolveLoss(this.options.loss ?? mse);
     if (this.options.normalizeY && !['mean', 'gaussian'].includes(this.loss.head)) {
       throw new Error(`normalizeY applies to a mean or a Gaussian head, not to ${this.loss.head}`);
+    }
+    if (this.loss.head === 'softmax') {
+      if (output.shape[0] < 2) throw new Error(`model: the ${this.loss.lossName} loss needs one output column per class, at least 2; the model has ${output.shape[0]}`);
+      if (output.layer?.type === 'dense' && output.layer.config.activation === 'softmax') {
+        throw new Error(`model: the ${this.loss.lossName} loss takes logits; leave the softmax activation off the last layer, predict returns the probabilities`);
+      }
     }
     this.input = input;
     this.output = output;
@@ -277,6 +283,7 @@ export class Model {
     const n = inputs.X.shape[0];
     if (!Array.isArray(y) || y.length === 0) throw new Error(`${what}: y: expected a non-empty array of rows`);
     if (y.length !== n) throw new Error(`${what}: ${n} rows of X but ${y.length} of y`);
+    if (this.loss.head === 'softmax') return this.classFeed(inputs, y, sampleWeight, what);
     const is2d = Array.isArray(y[0]) || y[0] instanceof Float64Array;
     const m = is2d ? y[0].length : 1;
     const want = this.loss.outputs(m);
@@ -331,6 +338,42 @@ export class Model {
       y: { data: yData, shape: [n, m] },
       w: { data: wData, shape: [n, m] },
     };
+  }
+
+  /**
+   * Targets for a softmax head: class labels `0 … K−1`, one per row, become
+   * one-hot rows; rows of `K` probabilities are taken as they are. A missing
+   * label (not finite) is allowed with a zero weight, as for regression.
+   */
+  classFeed(inputs, y, sampleWeight, what) {
+    const n = inputs.X.shape[0];
+    const K = this.outputShape[0];
+    if (sampleWeight !== undefined && sampleWeight.length !== n) {
+      throw new Error(`${what}: sampleWeight needs one weight per row (got ${sampleWeight.length}, expected ${n})`);
+    }
+    const yData = new Float64Array(n * K);
+    const wData = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      const wi = sampleWeight ? sampleWeight[i] : 1;
+      if (typeof wi !== 'number' || !Number.isFinite(wi) || wi < 0) {
+        throw new Error(`${what}: sampleWeight[${i}] must be finite and >= 0, got ${wi}`);
+      }
+      wData[i] = wi;
+      // fit hands targets over as rows; a row of one is a label (K is at least 2).
+      const row = (Array.isArray(y[i]) || y[i] instanceof Float64Array) && y[i].length === 1 ? y[i][0] : y[i];
+      if (Array.isArray(row) || row instanceof Float64Array) {
+        if (row.length !== K) throw new Error(`${what}: y: row ${i} has ${row.length} probabilities, the model has ${K} classes`);
+        for (let k = 0; k < K; k++) {
+          if (!Number.isFinite(row[k]) || row[k] < 0) throw new Error(`${what}: y: row ${i} must hold probabilities, got ${row[k]}`);
+          yData[i * K + k] = row[k];
+        }
+      } else if (Number.isInteger(row) && row >= 0 && row < K) {
+        yData[i * K + row] = 1;
+      } else if (!(typeof row === 'number' && !Number.isFinite(row) && wi === 0)) {
+        throw new Error(`${what}: y: row ${i} is ${row}; expected a class label 0 to ${K - 1}, or ${K} probabilities`);
+      }
+    }
+    return { ...inputs, y: { data: yData, shape: [n, K] }, w: { data: wData, shape: [n, 1] } };
   }
 
   /**
@@ -440,6 +483,7 @@ export class Model {
     if (this.loss.head === 'gaussian') return { mean: rows.map((r) => r[0]), sd: rows.map((r) => Math.exp(r[1])) };
     if (this.loss.head === 'logRate') return { mean: rows.map((r) => Math.exp(r[0])) };
     if (this.loss.head === 'logit') return { mean: rows.map((r) => 1 / (1 + Math.exp(-r[0]))) };
+    if (this.loss.head === 'softmax') return { mean: rows.map(softmaxRow) };
     return { mean: rows[0].length === 1 ? rows.map((r) => r[0]) : rows };
   }
 
@@ -457,6 +501,12 @@ export class Model {
     const J = jacobian((xv) => reshape(this.forward(paramVars, { X: reshape(xv, [1, d]) }, false), [k]))(x);
     const sd = (j) => (this.yStats ? this.yStats.sd[j] : 1);
     if (this.loss.head === 'gaussian') return J[0].map((g) => g * sd(0));
+    if (this.loss.head === 'softmax') {
+      // d p_k = p_k (d z_k − Σ_j p_j d z_j)
+      const p = softmaxRow(this.compiled('forward').value(this.params, { X: rowsTensor([x], d, 'predictGradient') })[0]);
+      const avg = J[0].map((_, c) => J.reduce((a, row, j) => a + p[j] * row[c], 0));
+      return J.map((row, k) => row.map((g, c) => p[k] * (g - avg[c])));
+    }
     if (this.loss.head === 'logRate' || this.loss.head === 'logit') {
       // Through the link: d rate / d x = rate · d logRate / d x; d p / d x = p (1 - p) · d logit / d x.
       const out = this.decode(this.compiled('forward').value(this.params, { X: rowsTensor([x], d, 'predictGradient') })).mean[0];
@@ -521,7 +571,8 @@ export class Model {
     };
     // nn/1 readers (nn 0.1) know vectors per row and the 0.1 layers; write
     // nn/2 only for a model they could not rebuild.
-    const v2 = tensors.some((t) => t.shape.length !== 1) || this.layers.some((l) => !NN1_TYPES.has(l.type));
+    const v2 = tensors.some((t) => t.shape.length !== 1) || this.layers.some((l) => !NN1_TYPES.has(l.type)) ||
+      (this.loss.lossName && !NN1_LOSSES.has(this.loss.lossName));
     return {
       format: v2 ? 'nn/2' : 'nn/1',
       name: this.name,
@@ -553,6 +604,14 @@ function checkComputed(t, v, n) {
     const hint = t.layer.type === 'lambda' ? '; give the lambda its outputShape' : '';
     throw new Error(`${who}: computed ${shapeText(v.shape)} for a batch of ${n}, but declared ${shapeText(t.shape)} per row${hint}`);
   }
+}
+
+/** Class probabilities from a row of logits. */
+function softmaxRow(z) {
+  const m = Math.max(...z);
+  const e = z.map((v) => Math.exp(v - m));
+  const s = e.reduce((a, b) => a + b, 0);
+  return e.map((v) => v / s);
 }
 
 /** Tensors reachable from `root`, parents before children. */

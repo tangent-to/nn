@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const [committedDir, regeneratedDir] = process.argv.slice(2);
-const FILES = ['rnn-cases.json', 'rnn-torch.json', 'rnn-r.json'];
+const FILES = ['rnn-cases.json', 'rnn-torch.json', 'rnn-r.json', 'layers-cases.json', 'layers-torch.json', 'layers-r.json'];
 const TOL = 1e-12;
 
 let worst = 0;

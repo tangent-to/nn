@@ -1,4 +1,4 @@
-import { add, exp, log, matmul, minimum, mul, relu, sigmoid, sub, tanh } from '@tangent.to/grad';
+import { add, div, exp, log, matmul, max, minimum, mul, relu, sigmoid, sub, sum, tanh } from '@tangent.to/grad';
 import { Layer, callable } from '../graph.js';
 
 /**
@@ -15,6 +15,12 @@ export const activations = {
   elu: (x) => add(relu(x), minimum(sub(exp(minimum(x, 0)), 1), 0)),
   // The tanh approximation, as PyTorch's 'tanh' gelu.
   gelu: (x) => mul(0.5, x, add(1, tanh(mul(0.7978845608028654, add(x, mul(0.044715, mul(x, x, x))))))),
+  // On the last axis, shifted by its maximum so no exponential overflows.
+  softmax: (x) => {
+    const axis = x.shape.length - 1;
+    const e = exp(sub(x, max(x, { axis, keepDims: true })));
+    return div(e, sum(e, { axis, keepDims: true }));
+  },
 };
 
 /**

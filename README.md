@@ -38,7 +38,9 @@ JSON.stringify(model);                     // architecture + weights, for an app
 of the Var; `concat`, `slice`, `add` (a residual connection); `dropout(rate)`;
 `concreteDropout(denseLayer, { perFeature, temperature, priorLengthScale })`,
 which learns its rate, one per input feature with `perFeature`, a relevance
-per variable; `gru(units)` and `lstm(units)` over sequences; `flatten()`;
+per variable; `gru(units)` and `lstm(units)` over sequences; `layerNorm()`;
+`embedding(vocabulary, dim)` for a categorical column or a sequence of
+tokens; `flatten()`;
 `lambda(fn)`, the escape hatch, a function of the input Var in grad ops. A
 layer applied twice shares its weights. A plain stack is
 `nn.sequential([nn.input(4), nn.dense(16, { activation: 'relu' }), nn.dense(1)], options)`:
@@ -47,7 +49,9 @@ the same model the functional API builds, saved the same way.
 **Losses.** `mse`, `mae`, `huber(delta)`, and the likelihood losses over
 proba's densities: `gaussianNLL` on a `[mean, log sd]` output, `studentTNLL({
 nu })` for robust regression, `poissonNLL` on a log-rate for counts,
-`binaryCrossEntropy` on a logit. Every loss takes `(yPred, yTrue, w)`, a
+`binaryCrossEntropy` on a logit, `crossEntropy` on one logit per class
+(targets as class labels `0 … K−1` or rows of probabilities; `predict`
+returns the class probabilities). Every loss takes `(yPred, yTrue, w)`, a
 weight per row: `sampleWeight` in `fit` is how a missing target is left out.
 
 **`fit`.** Asynchronous, yielding every epoch (`fitSync` for a synchronous caller); `adam`, `sgd`, `momentum`,

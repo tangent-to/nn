@@ -31,6 +31,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `modelCheckpoint` carry their state; a custom callback does with
   `getState` and `setState`.
 - **Custom layers reload**: `nn.registerLayer(type, fromConfig)`.
+- **Multiclass classification**: the `crossEntropy` loss on one logit per
+  class, from class labels or probability rows, with sample weights and
+  missing labels as for regression; `predict` returns class probabilities,
+  Monte Carlo included, and `predictGradient` their gradients. A `softmax`
+  activation (on the last axis) for other uses; on the last layer under
+  `crossEntropy` it is refused, the loss taking logits.
+- **`nn.layerNorm()`**, PyTorch's layer normalization, per row or per step.
+- **`nn.embedding(vocabulary, dim)`**: learned vectors for integer codes, for
+  a categorical column (`nn.slice` it out) or a sequence of tokens.
 - `evaluate(X, y, { metrics })` returns `{ loss, ...metrics }`, as `fit`
   logs them for validation data.
 - Shape errors name the layer: its given name, its position in a
@@ -55,6 +64,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of a sequence alone and in a padded batch are bit for bit the same, and
   the batch's gradient is the sum of each sequence's alone.
 - Models saved by nn 0.1.2 reload with the same predictions and summary.
+- Softmax, cross-entropy (labels, probability rows, weights, logits near
+  1000), layer normalization and embeddings against PyTorch (values and
+  gradients) and base R (values), to 1e-12; an ill-conditioned layer norm
+  (mean 1000, spread 0.001) to 1e-8, where the references themselves differ.
 - A run interrupted and resumed through a JSON checkpoint ends with the same
   weights and history as the uninterrupted run, for Adam with dropout, a
   validation split, early stopping and a learning-rate schedule; for L-BFGS;

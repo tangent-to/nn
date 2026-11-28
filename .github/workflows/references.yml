@@ -30,7 +30,7 @@ jobs:
       - uses: r-lib/actions/setup-r@v2
       - run: Rscript -e 'install.packages("jsonlite", repos = "https://cloud.r-project.org")'
       - run: npm install --no-fund --no-audit
-      - run: mkdir -p "$RUNNER_TEMP/committed" && cp tests/fixtures/rnn-*.json "$RUNNER_TEMP/committed/"
+      - run: mkdir -p "$RUNNER_TEMP/committed" && cp tests/fixtures/rnn-*.json tests/fixtures/layers-*.json "$RUNNER_TEMP/committed/"
       - run: npm run references
       # Library versions differ from the ones that wrote the committed
       # fixtures; compare the numbers, not the files, and fail if any moved.

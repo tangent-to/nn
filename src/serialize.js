@@ -9,12 +9,13 @@ import { Dense } from './layers/dense.js';
 import { Add, Concat, Flatten, Lambda, Slice } from './layers/structural.js';
 import { ConcreteDropout, Dropout } from './layers/dropout.js';
 import { Recurrent } from './layers/recurrent.js';
+import { Embedding, LayerNorm } from './layers/normalization.js';
 import { Model } from './model.js';
 import { losses } from './losses.js';
 
 const lambdas = new Map();
 const customLayers = new Map();
-const BUILT_IN = new Set(['dense', 'concat', 'slice', 'add', 'flatten', 'dropout', 'concreteDropout', 'gru', 'lstm', 'lambda']);
+const BUILT_IN = new Set(['dense', 'concat', 'slice', 'add', 'flatten', 'dropout', 'concreteDropout', 'gru', 'lstm', 'lambda', 'layerNorm', 'embedding']);
 
 /**
  * Register a custom layer type so a model using it can reload: `fromConfig`
@@ -47,6 +48,8 @@ function buildLayer(j) {
     case 'gru':
     case 'lstm': return new Recurrent(j.type, c.units, c);
     case 'flatten': return new Flatten(c);
+    case 'layerNorm': return new LayerNorm(c);
+    case 'embedding': return new Embedding(c.vocabulary, c.dim, c);
     case 'lambda': {
       const fn = lambdas.get(c.fnName);
       if (!fn) throw new Error(`fromJSON: the lambda layer "${j.name}" needs its function "${c.fnName}" registered with nn.registerLambda first`);
