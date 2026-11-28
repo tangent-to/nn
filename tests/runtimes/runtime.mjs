@@ -13,8 +13,10 @@ const checkUrl = new URL('./check.mjs', here).href;
 
 async function run() {
   const { default: nn } = await import(nnUrl);
+  const grad = await import('@tangent.to/grad');
   const { check } = await import(checkUrl);
-  return check(nn);
+  const { register } = await import(new URL('./custom.mjs', here).href);
+  return check(nn, { grad, register, setup: new URL('./setup-node.mjs', here).href });
 }
 
 const role = isDeno ? (globalThis.WorkerGlobalScope ? 'worker' : 'main') : ((await import('node:worker_threads')).isMainThread ? 'main' : 'worker');

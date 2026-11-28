@@ -63,9 +63,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   members, cross-validation folds) in parallel workers, each in place and
   bit for bit as `fit` would in the calling thread. Node, Deno and browsers,
   from the main thread or inside a worker, with nn from a CDN, a file or
-  `node_modules`. `ensemble` takes `workers` too. What cannot cross
-  (functions: custom layers and losses, callbacks) is refused, or fitted in
-  the calling thread with `workers: 'auto'`.
+  `node_modules`. `ensemble` takes `workers` too. Callbacks, `onEpochEnd`,
+  metrics and `onCheckpoint` run in the calling thread at the moment the
+  fit reaches them, and what they change goes back; an abort is relayed;
+  custom layers, lambdas and losses reach the workers through `setup`
+  modules.
+- `nn.registerLoss(name, loss)`: a custom loss saved by name, reloadable,
+  and usable in workers.
 
 ### Changed
 - Requires grad 0.4.
@@ -76,6 +80,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A model's output must be one vector per row, and says so when it is not.
 - `model.targetFeed` takes the inputs as the new `model.inputFeed` returns
   them, `{ X, mask? }`, instead of the `X` tensor alone.
+
+### Fixed
+- A model trained with `huber(delta)` or `studentTNLL({ nu })` reloaded with
+  the default delta or nu: the loss's arguments were not saved. They are
+  now, in the `nn/2` format, so nn 0.1 refuses such a file instead of
+  misreading it.
+- A custom loss given as a plain function had no `head` and failed in
+  `fit`; it now reads every output column as a prediction of its target,
+  like `mse`, unless it says otherwise.
 
 ### Validation
 - Ten stacks (GRU, LSTM, stacked, mixed, a dense head, equal and ragged

@@ -151,9 +151,24 @@ with the same predictions and summary.
   `workerModule` names the module instead. fitMany's own workers carry a
   flag, so an application that runs again inside one cannot start workers
   from there.
-- Functions do not cross. Built-in layers and losses do; a custom layer,
-  a lambda, a custom loss, callbacks and signals do not, and such a job is
-  refused, or fitted in the calling thread under `workers: 'auto'`.
+- Functions do not cross; the worker asks for them. `fit` is a generator,
+  and every call of a callback, `onEpochEnd`, a metric or `onCheckpoint`
+  goes through one helper. In the calling thread it calls the function. In
+  a worker the function is a stand-in, and the helper yields a request
+  instead, carrying the weights and the optimizer's options; `fit` sends it
+  to the calling thread, which runs the function on its copy of the model
+  and answers with a stop, the options and the weights, and the generator
+  resumes with them. The worker waits at every such call, so the order of
+  events is the one-thread order and a stop lands on the same epoch.
+- `earlyStopping` and `modelCheckpoint` carry their type and configuration
+  and are rebuilt in the worker rather than asked; their state comes back
+  at the end. A signal's abort is posted to the worker, which aborts its own.
+- Code the fit itself runs (a custom layer, a lambda, a custom loss) is
+  registered under a name and loaded in every worker by a `setup` module,
+  which imports nn from the same URL as the worker, so the registrations
+  land in the same registry. A custom loss saves its name since
+  `registerLoss`; huber's delta and studentTNLL's nu are saved too, which
+  they were not before, and a worker would have trained the defaults.
 - Not here: one fit split across workers (data-parallel gradients). The
   per-worker gradients would be summed in another order, deterministic for
   a given number of workers but not the one-thread result.

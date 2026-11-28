@@ -30,6 +30,7 @@ export { ensemble } from './ensemble.js';
 export { fitMany, serveWorker } from './parallel.js';
 export { checkGradients } from './check.js';
 export * as losses from './losses.js';
+export { registerLoss } from './losses.js';
 export * as callbacks from './callbacks.js';
 
 import { Tensor, Layer, input } from './graph.js';
@@ -46,10 +47,11 @@ import { ensemble } from './ensemble.js';
 import { fitMany } from './parallel.js';
 import { checkGradients } from './check.js';
 import * as losses from './losses.js';
+import { registerLoss } from './losses.js';
 import * as callbacks from './callbacks.js';
 
 export default {
   version, Tensor, Layer, input, dense, activations, concat, slice, add, lambda, flatten, dropout, concreteDropout, gru, lstm, bidirectional, layerNorm, embedding,
   multiHeadAttention, transformerEncoder, positionalEncoding, globalPool,
-  Model, model, sequential, fromJSON, registerLambda, registerLayer, ensemble, fitMany, checkGradients, losses, callbacks,
+  Model, model, sequential, fromJSON, registerLambda, registerLayer, registerLoss, ensemble, fitMany, checkGradients, losses, callbacks,
 };

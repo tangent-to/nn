@@ -86,6 +86,11 @@ export async function fit(model, X, y, options = {}) {
   const run = epochs(model, X, y, options);
   let step = run.next();
   while (!step.done) {
+    if (step.value?.relay) {
+      // A worker's stand-in for a function of the calling thread: ask it.
+      step = run.next(await options[RELAY_TO](step.value.relay));
+      continue;
+    }
     await yieldToEventLoop();
     step = run.next();
   }
@@ -96,9 +101,24 @@ export async function fit(model, X, y, options = {}) {
 export function fitSync(model, X, y, options = {}) {
   const run = epochs(model, X, y, options);
   let step = run.next();
-  while (!step.done) step = run.next();
+  while (!step.done) {
+    if (step.value?.relay) throw new Error('fitSync: a callback of another thread needs fit');
+    step = run.next();
+  }
   return step.value;
 }
+
+/**
+ * A function that lives in another thread: `fitMany` gives a worker's fit
+ * objects marked with RELAY (their index, or 'onEpochEnd', 'metrics',
+ * 'onCheckpoint') in place of the caller's callbacks, and a RELAY_TO
+ * option that asks the calling thread to run them. @private
+ */
+export const RELAY = Symbol.for('@tangent.to/nn.relay');
+export const RELAY_TO = Symbol.for('@tangent.to/nn.relayTo');
+
+/** Whether a callback (or its stand-in) has a method. */
+const hasMethod = (cb, m) => (cb[RELAY] !== undefined ? cb.methods.includes(m) : typeof cb[m] === 'function');
 
 /** Plain JSON for optimizer and callback state: typed arrays tagged, infinities spelled out. */
 export function toPlain(v) {
@@ -146,16 +166,13 @@ function readCheckpoint(ckpt, model, run) {
     throw new Error(`fit: the checkpoint has state for ${ckpt.callbacks.length} callbacks, this run has ${run.callbacks.length}; pass the same callbacks, freshly made`);
   }
   run.callbacks.forEach((cb, i) => {
-    if (ckpt.callbacks[i] !== null && typeof cb.setState !== 'function') {
+    if (ckpt.callbacks[i] !== null && !hasMethod(cb, 'setState')) {
       throw new Error(`fit: callback ${i} has saved state but no setState; pass the same callbacks as when the checkpoint was written`);
     }
   });
   model.setParams(ckpt.model.params);
   model.yStats = ckpt.model.yStats ?? null;
   model.rng.setState(ckpt.rng);
-  run.callbacks.forEach((cb, i) => {
-    if (ckpt.callbacks[i] !== null) cb.setState(fromPlain(ckpt.callbacks[i]));
-  });
   return ckpt;
 }
 
@@ -196,7 +213,7 @@ function nonFinite(loss, epoch) {
  * @param {number} [options.checkpointEvery=1] - epochs between checkpoints; the last epoch always has one
  * @param {Object} [options.resume] - a checkpoint to continue from, with the same data, optimizer,
  *   batch size and callbacks; `epochs` is the total, counted from the start of the first run
- * @returns {Generator<void, { loss: number[], valLoss?: number[], epochs: number, stopped: string|null }>}
+ * @returns {Generator<void|{ relay: Object }, { loss: number[], valLoss?: number[], epochs: number, stopped: string|null }>}
  */
 export function* epochs(model, X, y, options = {}) {
   const {
@@ -283,9 +300,11 @@ export function* epochs(model, X, y, options = {}) {
   const regFeed = model.hasRegularizers ? { 'nn/invTauN': 1 / (precision * nTrain) } : {};
 
   const history = resumed ? fromPlain(resumed.history) : { loss: [], epochs: 0, stopped: null };
+  // A worker's metrics are the calling thread's functions: their names come along.
+  const metricNames = metrics[RELAY] !== undefined ? metrics.names : Object.keys(metrics);
   if (!resumed) {
     if (valFeed) history.valLoss = [];
-    for (const k of Object.keys(metrics)) history[k] = [];
+    for (const k of metricNames) history[k] = [];
   }
   // A schedule may have changed the rate; the checkpoint's is the one in force.
   const optOpts = resumed ? fromPlain(resumed.optimizerOptions) : { learningRate, ...optimizerOptions };
@@ -293,7 +312,28 @@ export function* epochs(model, X, y, options = {}) {
   // What the optimizer branch adds to a checkpoint: the order and the update
   // rule's state, or L-BFGS's iteration count.
   let branchState = () => ({});
-  const checkpoint = (nextEpoch) => ({
+  const ctx = { model, optimizerOptions: optOpts, stop: (why = 'stopped by a callback') => { stopReason = why; } };
+  /**
+   * Call `method` of a callback, or of its stand-in in a worker: then the
+   * calling thread runs it on its copy of the model, and what it changed
+   * (a stop, the optimizer's options, the parameters) comes back.
+   */
+  function* call(target, method, args, withCtx) {
+    if (target[RELAY] === undefined) return target[method](...args, ...(withCtx ? [ctx] : []));
+    const reply = yield {
+      relay: { target: target[RELAY], method, args, optimizerOptions: { ...optOpts }, params: model.getParams(), yStats: model.yStats },
+    };
+    if (reply.stop) stopReason = reply.stop;
+    Object.assign(optOpts, reply.optimizerOptions);
+    model.setParams(reply.params);
+    return reply.value;
+  }
+  function* callbackStates() {
+    const out = [];
+    for (const cb of callbacks) out.push(hasMethod(cb, 'getState') ? toPlain(yield* call(cb, 'getState', [], false)) : null);
+    return out;
+  }
+  const checkpoint = (nextEpoch, callbackState) => ({
     format: CHECKPOINT,
     epoch: nextEpoch,
     optimizer,
@@ -306,41 +346,49 @@ export function* epochs(model, X, y, options = {}) {
     split: { train: trainIdx.slice(), val: valIdx.slice() },
     optimizerOptions: toPlain(optOpts),
     history: toPlain(history),
-    callbacks: callbacks.map((cb) => (typeof cb.getState === 'function' ? toPlain(cb.getState()) : null)),
+    callbacks: callbackState,
     // An abort is the reason to resume, not a reason to stay stopped.
     stopped: stopReason === 'aborted' ? null : stopReason,
     ...branchState(),
   });
-  const ctx = { model, optimizerOptions: optOpts, stop: (why = 'stopped by a callback') => { stopReason = why; } };
+  if (resumed) {
+    for (let i = 0; i < callbacks.length; i++) {
+      if (resumed.callbacks[i] !== null) yield* call(callbacks[i], 'setState', [fromPlain(resumed.callbacks[i])], false);
+    }
+  }
 
-  const endOfEpoch = (epoch, loss, last) => {
+  function* endOfEpoch(epoch, loss, last) {
     const logs = { loss };
     if (valFeed) logs.valLoss = model.compiled('eval').value(model.params, { ...valFeed, ...regFeed });
-    if (valFeed && Object.keys(metrics).length) {
+    if (valFeed && metricNames.length) {
       const pred = model.predict(valRows());
       const yTrue = valTargets();
-      for (const [k, fn] of Object.entries(metrics)) logs[k] = fn(yTrue, pred);
+      if (metrics[RELAY] !== undefined) Object.assign(logs, yield* call(metrics, 'compute', [yTrue, pred], false));
+      else for (const [k, fn] of Object.entries(metrics)) logs[k] = fn(yTrue, pred);
     }
     if (!Number.isFinite(loss) || (logs.valLoss !== undefined && !Number.isFinite(logs.valLoss))) throw nonFinite(loss, epoch);
     history.loss.push(loss);
     if (valFeed) history.valLoss.push(logs.valLoss);
-    for (const k of Object.keys(metrics)) history[k].push(logs[k]);
+    for (const k of metricNames) history[k].push(logs[k]);
     history.epochs = epoch + 1;
-    for (const cb of callbacks) cb.onEpochEnd?.(epoch, logs, ctx);
-    onEpochEnd?.(epoch, logs, ctx);
+    for (const cb of callbacks) if (hasMethod(cb, 'onEpochEnd')) yield* call(cb, 'onEpochEnd', [epoch, logs], true);
+    if (onEpochEnd) yield* call(onEpochEnd[RELAY] !== undefined ? onEpochEnd : { onEpochEnd }, 'onEpochEnd', [epoch, logs], true);
     if (verbose) console.log(`epoch ${epoch + 1}: loss ${loss.toFixed(4)}${logs.valLoss !== undefined ? `, val ${logs.valLoss.toFixed(4)}` : ''}`);
     if (signal?.aborted) stopReason = 'aborted';
     // After every callback, so their state and a schedule's rate are this epoch's.
-    if (onCheckpoint && ((epoch + 1) % checkpointEvery === 0 || last || stopReason)) onCheckpoint(checkpoint(epoch + 1), epoch);
+    if (onCheckpoint && ((epoch + 1) % checkpointEvery === 0 || last || stopReason)) {
+      const ckpt = checkpoint(epoch + 1, yield* callbackStates());
+      yield* call(onCheckpoint[RELAY] !== undefined ? onCheckpoint : { onCheckpoint }, 'onCheckpoint', [ckpt, epoch], false);
+    }
     return stopReason;
-  };
-  const finish = () => {
+  }
+  function* finish() {
     history.stopped = stopReason;
-    for (const cb of callbacks) cb.onTrainEnd?.(ctx);
+    for (const cb of callbacks) if (hasMethod(cb, 'onTrainEnd')) yield* call(cb, 'onTrainEnd', [], true);
     return history;
-  };
+  }
   // A checkpoint written as the run stopped (early stopping, convergence) ends here too.
-  if (stopReason) return finish();
+  if (stopReason) return yield* finish();
   // Validation rows as the caller gave them, for the metrics.
   const valRows = () => (validationData ? validationData[0] : valIdx.map((i) => X[i]));
   const valTargets = () => {
@@ -389,12 +437,12 @@ export function* epochs(model, X, y, options = {}) {
       write(x);
       done += Math.max(1, res.iterations);
       converged = res.converged;
-      const why = endOfEpoch(epoch++, res.fx, done >= epochs || converged);
+      const why = yield* endOfEpoch(epoch++, res.fx, done >= epochs || converged);
       yield;
       if (why || signal?.aborted) { stopReason = stopReason ?? 'aborted'; break; }
       if (converged) { stopReason = 'converged'; break; }
     }
-    return finish();
+    return yield* finish();
   }
 
   const update = STEPS[optimizer];
@@ -426,9 +474,9 @@ export function* epochs(model, X, y, options = {}) {
       lossSum += value * batchWeight;
       weightSum += batchWeight;
     }
-    const why = endOfEpoch(epoch, lossSum / weightSum, epoch === epochs - 1);
+    const why = yield* endOfEpoch(epoch, lossSum / weightSum, epoch === epochs - 1);
     yield;
     if (why || signal?.aborted) { stopReason = stopReason ?? 'aborted'; break; }
   }
-  return finish();
+  return yield* finish();
 }

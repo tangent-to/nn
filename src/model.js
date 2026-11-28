@@ -8,7 +8,7 @@ import { add, compile, jacobian, reshape, variable } from '@tangent.to/grad';
 import { createRng } from '@tangent.to/proba';
 import { Layer, Tensor, shapeText } from './graph.js';
 import { fit as runFit, fitSync as runFitSync, drawStochastic } from './fit.js';
-import { NN1_LOSSES, losses as builtinLosses, mse } from './losses.js';
+import { NN1_LOSSES, lossByName, mse, savedLossArgs } from './losses.js';
 
 /** Rows as a tensor `{ data, shape: [n, d] }`, checking rectangularity. */
 export function rowsTensor(X, d, what) {
@@ -76,12 +76,13 @@ export function sequenceTensor(X, [T, F], what) {
 }
 
 function resolveLoss(loss) {
-  if (typeof loss === 'function') return loss;
-  if (typeof loss === 'string') {
-    const found = builtinLosses[loss];
-    if (!found) throw new Error(`unknown loss "${loss}"; one of ${Object.keys(builtinLosses).join(', ')}`);
-    return found.lossName === loss && found.head ? found : found();
+  if (typeof loss === 'function') {
+    if (loss.head && loss.outputs) return loss;
+    // A custom loss reads every output column as a prediction of its target
+    // unless it says otherwise, like mse.
+    return Object.assign((...a) => loss(...a), { lossName: loss.lossName, lossArgs: loss.lossArgs, head: loss.head ?? 'mean', outputs: loss.outputs ?? ((m) => m) });
   }
+  if (typeof loss === 'string') return lossByName(loss);
   throw new Error('loss: expected a function or the name of a built-in loss');
 }
 
@@ -671,13 +672,15 @@ export class Model {
     };
     // nn/1 readers (nn 0.1) know vectors per row and the 0.1 layers; write
     // nn/2 only for a model they could not rebuild.
+    // A loss's arguments (huber's delta) are nn/2: nn 0.1 would reload the default.
+    const lossArgs = this.loss.lossName ? savedLossArgs(this.loss) : null;
     const v2 = tensors.some((t) => t.shape.length !== 1) || this.layers.some((l) => !NN1_TYPES.has(l.type)) ||
-      (this.loss.lossName && !NN1_LOSSES.has(this.loss.lossName));
+      (this.loss.lossName && !NN1_LOSSES.has(this.loss.lossName)) || lossArgs !== null;
     return {
       format: v2 ? 'nn/2' : 'nn/1',
       name: this.name,
       seed: this.seed,
-      options: { loss: this.loss.lossName ?? null, normalizeY: this.options.normalizeY },
+      options: { loss: this.loss.lossName ?? null, ...(lossArgs ? { lossArgs } : {}), normalizeY: this.options.normalizeY },
       layers: this.layers.map(layerJSON),
       tensors: tensors.map((t) => ({ shape: t.shape, layer: t.layer ? layerIndex.get(t.layer) : null, inputs: t.inputs.map((i) => tensorIndex.get(i)) })),
       output: tensorIndex.get(this.output),

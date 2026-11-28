@@ -14,11 +14,18 @@
  * The monitored quantity is `valLoss` when there is validation data, else
  * `loss`, or the `monitor` key named.
  */
+/**
+ * Marks a built-in callback with its type and configuration, so a worker can
+ * make the same one (fitMany) instead of asking the calling thread. @private
+ */
+export const BUILT_IN_CALLBACK = Symbol.for('@tangent.to/nn.builtinCallback');
+
 export function earlyStopping({ patience = 10, minDelta = 0, restoreBest = true, monitor } = {}) {
   let best = Infinity;
   let bestParams = null;
   let wait = 0;
   return {
+    [BUILT_IN_CALLBACK]: { type: 'earlyStopping', config: { patience, minDelta, restoreBest, monitor } },
     onEpochEnd(epoch, logs, ctx) {
       const key = monitor ?? (logs.valLoss !== undefined ? 'valLoss' : 'loss');
       const v = logs[key];
@@ -57,6 +64,7 @@ export function modelCheckpoint({ monitor } = {}) {
   let params = null;
   let epoch = -1;
   return {
+    [BUILT_IN_CALLBACK]: { type: 'modelCheckpoint', config: { monitor } },
     onEpochEnd(e, logs, ctx) {
       const key = monitor ?? (logs.valLoss !== undefined ? 'valLoss' : 'loss');
       if (logs[key] !== undefined && logs[key] < best) {

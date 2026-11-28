@@ -6,7 +6,12 @@
  * Deno and in browsers, from a page and from inside a worker.
  */
 import { describe, expect, it } from 'vitest';
+import * as grad from '@tangent.to/grad';
 import nn from '../src/index.js';
+import { check } from './runtimes/check.mjs';
+import { register } from './runtimes/custom.mjs';
+
+const setup = new URL('./runtimes/setup-node.mjs', import.meta.url).href;
 
 let s = 17;
 const u = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296) * 2 - 1;
@@ -62,25 +67,35 @@ describe('fitMany', () => {
     expect(there.predict(X.slice(0, 5))).toEqual(here.predict(X.slice(0, 5)));
   });
 
+  it('relays callbacks, metrics, checkpoints and an abort, and fits custom code registered by a setup module', async () => {
+    const r = await check(nn, { grad, setup, register });
+    expect(r.report).toMatch(/^identical/);
+    expect(r.ok).toBe(true);
+  });
+
   it('refuses what cannot cross when workers are asked for, and fits it here with auto', async () => {
-    const custom = () => {
-      const x = nn.input(3);
-      return nn.model(x, nn.dense(1)(x), { loss: (p, t) => p, seed: 1 });
-    };
-    await expect(nn.fitMany([{ model: tabular(1), X, y, options: { ...FIT, onEpochEnd: () => {} } }, { model: tabular(2), X, y }], { workers: 2 }))
-      .rejects.toThrow(/job 0 cannot run in a worker: the fit options hold a function .*options\.onEpochEnd/);
-    await expect(nn.fitMany([{ model: tabular(1), X, y, options: { ...FIT, callbacks: [nn.callbacks.earlyStopping()] } }, { model: tabular(2), X, y }], { workers: 2 }))
-      .rejects.toThrow(/options\.callbacks\.0/);
-    await expect(nn.fitMany([{ model: custom(), X, y }, { model: tabular(2), X, y }], { workers: 2 }))
-      .rejects.toThrow(/custom loss/);
-    // auto: the callback's job runs here, the other in a worker, both as they would alone.
-    const seen = [];
-    const mixed = [{ model: tabular(1), X, y, options: { ...FIT, onEpochEnd: (e) => seen.push(e) } }, { model: tabular(2), X, y, options: FIT }];
-    await nn.fitMany(mixed, { workers: 'auto' });
-    expect(seen).toEqual([0, 1, 2, 3]);
-    const alone = tabular(2);
-    await alone.fit(X, y, FIT);
-    expect(state(mixed[1].model)).toEqual(state(alone));
+    const { Scale } = register(nn, grad);
+    const scaled = () => nn.sequential([nn.input(3), new Scale(), nn.dense(1)], { seed: 1 });
+    const fnLoss = () => nn.sequential([nn.input(3), nn.dense(1)], { seed: 1, loss: (p, t, w) => nn.losses.weightedMean(grad.square(grad.sub(p, t)), w) });
+    await expect(nn.fitMany([{ model: scaled(), X, y }, { model: tabular(2), X, y }], { workers: 2 }))
+      .rejects.toThrow(/job 0 cannot run in a worker: the model has a custom layer \("scale"\): register it in a setup module/);
+    await expect(nn.fitMany([{ model: fnLoss(), X, y }, { model: tabular(2), X, y }], { workers: 2, setup }))
+      .rejects.toThrow(/custom loss that is not registered by name/);
+    await expect(nn.fitMany([{ model: tabular(1), X, y, options: { optimizerOptions: { f: () => 1 } } }, { model: tabular(2), X, y }], { workers: 2 }))
+      .rejects.toThrow(/a value a worker cannot receive \(options\.optimizerOptions\.f\)/);
+    // auto: the custom layer's job runs here, the other in a worker, both as they would alone.
+    const mixed = [{ model: scaled(), X, y, options: FIT }, { model: tabular(2), X, y, options: FIT }];
+    const h = await nn.fitMany(mixed, { workers: 'auto' });
+    expect(h.workers).toBe(1);
+    const alone = [scaled(), tabular(2)];
+    for (const m of alone) await m.fit(X, y, FIT);
+    mixed.forEach((j, i) => expect(state(j.model)).toEqual(state(alone[i])));
+  });
+
+  it('a failing callback of the calling thread fails fitMany with its own error', async () => {
+    const boom = { onEpochEnd: () => { throw new Error('boom at the end of an epoch'); } };
+    await expect(nn.fitMany([{ model: tabular(1), X, y, options: { ...FIT, callbacks: [boom] } }, { model: tabular(2), X, y }], { workers: 2 }))
+      .rejects.toThrow('boom at the end of an epoch');
   });
 
   it('inside one of its own workers, fits here instead of starting more', async () => {

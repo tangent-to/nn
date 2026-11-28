@@ -87,12 +87,40 @@ It works in Node, Deno and browsers, from the page and from inside a worker
 `npm run test:runtimes` checks all of these. Where no worker can start, the
 fits run one after another, with the same results.
 
-Functions cannot cross into a worker. A model with a custom layer, a lambda
-or a custom loss, and `fit` options with callbacks, `onEpochEnd`, metrics
-or a signal, are refused with `workers: n` and fitted in the calling thread
-with `workers: 'auto'`. An application whose bundler inlines nn into its
-own chunk passes `workerModule`: the URL of a module that exports nn's
-`serveWorker` (nn's own entry, say).
+Functions stay in the thread that wrote them, and the worker asks for
+them: a job's callbacks, `onEpochEnd`, metrics and `onCheckpoint` run in the
+calling thread, in the order a one-thread fit calls them, with `ctx.model`
+holding the worker's current weights; what they change (`ctx.stop`, the
+learning rate, the weights) goes back to the worker. A notebook can draw
+progress from a worker's fit that way. `earlyStopping` and `modelCheckpoint`
+are rebuilt in the worker, and their state copied back, so `getBest()`
+works as usual. An `AbortSignal` is relayed.
+
+Code a model needs *inside* the fit has to exist in the worker. A custom
+layer, a lambda or a custom loss is registered under a name
+(`registerLayer`, `registerLambda`, `registerLoss`), in the calling thread
+and in a `setup` module that every worker imports first:
+
+```js
+// layers.js: import nn from the same URL the application uses
+import nn from 'https://cdn.jsdelivr.net/npm/@tangent.to/nn@0.2.0/+esm';
+import { mul } from 'https://cdn.jsdelivr.net/npm/@tangent.to/grad@0.4.1/+esm';
+nn.registerLambda('double', function double(v) { return mul(v, 2); });
+
+// the application
+await import(layersUrl); // registers here too
+await nn.fitMany(jobs, { workers: 4, setup: [layersUrl] });
+```
+
+grad must come from the same URL nn's own build imports it from (on
+jsDelivr, the version its `+esm` file names); a second copy of grad is
+refused by name rather than silently ignored. In a notebook the setup
+module can be a cell's text,
+`URL.createObjectURL(new Blob([code], { type: 'text/javascript' }))`.
+Without a setup module such a job is refused with `workers: n` and fitted
+in the calling thread with `workers: 'auto'`. An application whose bundler
+inlines nn into its own chunk passes `workerModule`: the URL of a module
+that exports nn's `serveWorker` (nn's own entry, say).
 
 ## Transformers
 

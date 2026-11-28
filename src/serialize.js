@@ -12,7 +12,7 @@ import { Bidirectional, Recurrent } from './layers/recurrent.js';
 import { Embedding, LayerNorm } from './layers/normalization.js';
 import { GlobalPool, MultiHeadAttention, PositionalEncoding, TransformerEncoder } from './layers/attention.js';
 import { Model } from './model.js';
-import { losses } from './losses.js';
+import { lossByName } from './losses.js';
 
 const lambdas = new Map();
 const customLayers = new Map();
@@ -100,9 +100,8 @@ export function fromJSON(json, options = {}) {
   let loss = options.loss;
   if (!loss) {
     const name = json.options.loss;
-    if (!name) throw new Error('fromJSON: this model was trained with a custom loss; pass it as options.loss');
-    const found = losses[name];
-    loss = found.head ? found : found();
+    if (!name) throw new Error('fromJSON: this model was trained with an unregistered custom loss; pass it as options.loss, or register it with nn.registerLoss before saving');
+    loss = lossByName(name, json.options.lossArgs);
   }
   const model = new Model(input, tensors[json.output], { loss, normalizeY: json.options.normalizeY, seed: json.seed, name: json.name });
   model.setParams(json.params);
