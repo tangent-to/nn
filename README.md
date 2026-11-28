@@ -130,9 +130,9 @@ cell's text, `URL.createObjectURL(new Blob([code], { type: 'text/javascript' }))
 Without a setup module such a job is refused with `workers: n` and fitted
 in the calling thread with `workers: 'auto'`.
 
-Bundled applications need nothing for nn's own layers: Vite, webpack and
-Parcel find nn's worker and build it. For custom code an application can
-start its own workers, which its bundler builds with everything they
+Bundled applications need nothing for nn's own layers: Vite and webpack
+find nn's worker and build it (Parcel documents the same form; untested).
+For custom code an application can start its own workers, which its bundler builds with everything they
 import:
 
 ```js

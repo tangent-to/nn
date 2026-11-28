@@ -71,7 +71,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or through a worker of the application's own (`createWorker`). Jobs that
   share a model, a callback, an `onEpochEnd` or an `onCheckpoint` fit one
   after another, in their order, as in one thread. A bundled application
-  needs no option: Vite, webpack and Parcel build nn's worker
+  needs no option: Vite and webpack build nn's worker
   (`npm run test:bundlers` checks Vite and webpack).
 - `nn.grad`: the grad nn computes with, for custom layers and losses.
 - `ensemble(..., { fit })` takes a function of the member's index.

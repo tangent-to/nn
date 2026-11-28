@@ -13,7 +13,7 @@
  * from the page or from inside a worker). In a browser a worker first starts
  * from `./worker.js` next to this module, written as
  * `new Worker(new URL('./worker.js', import.meta.url), { type: 'module' })`,
- * the form Vite, webpack and Parcel recognize and build into a worker file
+ * the form Vite and webpack (and by its documentation Parcel) build into a worker file
  * of its own; where that cannot start (nn served from another origin, as a
  * CDN serves it), the worker is a small `blob:` module importing the URL
  * this module was loaded from, which keeps the page's origin. Node and Deno

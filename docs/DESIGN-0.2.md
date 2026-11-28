@@ -144,7 +144,7 @@ with the same predictions and summary.
   bit the calling thread's, which the tests check in every runtime.
 - In a browser a worker first starts from nn's `worker.js`, written as
   `new Worker(new URL('./worker.js', import.meta.url), { type: 'module' })`
-  in nn's own code: Vite, webpack and Parcel recognize that form and build
+  in nn's own code: Vite and webpack (and, by its documentation, Parcel) recognize that form and build
   the worker with nn in it, so a bundled application needs nothing. Where
   it cannot start (nn served from another origin, as from a CDN, which a
   worker may not be), the worker is a `blob:` module importing
