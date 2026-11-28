@@ -142,15 +142,25 @@ with the same predictions and summary.
   generator's state and the history. `fromJSON` rebuilds the same model, so
   the worker runs the same code on the same numbers: the result is bit for
   bit the calling thread's, which the tests check in every runtime.
-- A worker imports nn from `import.meta.url`, the URL nn itself was loaded
-  from. No separate worker file has to be found next to a bundle or on a
-  CDN. In browsers and Deno the worker is a `blob:` module importing that
-  URL, which keeps the caller's origin and so may import from a CDN; in
-  Node it is a `worker_threads` eval worker doing the same import.
-- A bundler that inlines nn into an application chunk breaks that URL;
-  `workerModule` names the module instead. fitMany's own workers carry a
-  flag, so an application that runs again inside one cannot start workers
-  from there.
+- In a browser a worker first starts from nn's `worker.js`, written as
+  `new Worker(new URL('./worker.js', import.meta.url), { type: 'module' })`
+  in nn's own code: Vite, webpack and Parcel recognize that form and build
+  the worker with nn in it, so a bundled application needs nothing. Where
+  it cannot start (nn served from another origin, as from a CDN, which a
+  worker may not be), the worker is a `blob:` module importing
+  `import.meta.url`, which keeps the caller's origin and may import from
+  anywhere. Deno takes the `blob:` module directly; Node a `worker_threads`
+  eval worker doing the same import. `dist/index.js` ships unminified: the
+  minifier dropped the comments (`webpackIgnore`, `@vite-ignore`) that keep
+  a bundler from rewriting the `import(url)` loading setup modules.
+- `createWorker` hands the start to the application: its own module,
+  which imports nn and its custom code and calls `serveWorker()`, written
+  in the same recognized form so that its bundler builds everything into
+  it. `workerModule` names a module to import instead of nn's URL.
+  fitMany's workers carry a flag, so an application that runs again inside
+  one cannot start workers from there.
+- A worker says it is ready, is sent the setup modules, says they loaded,
+  and then takes jobs: one handshake whichever way it started.
 - Functions do not cross; the worker asks for them. `fit` is a generator,
   and every call of a callback, `onEpochEnd`, a metric or `onCheckpoint`
   goes through one helper. In the calling thread it calls the function. In
@@ -164,11 +174,27 @@ with the same predictions and summary.
   and are rebuilt in the worker rather than asked; their state comes back
   at the end. A signal's abort is posted to the worker, which aborts its own.
 - Code the fit itself runs (a custom layer, a lambda, a custom loss) is
-  registered under a name and loaded in every worker by a `setup` module,
-  which imports nn from the same URL as the worker, so the registrations
-  land in the same registry. A custom loss saves its name since
+  registered under a name and loaded in every worker by a `setup` module.
+  A setup module whose default export is a function is called with the
+  worker's `{ nn, grad }`: the registrations land in the worker's own
+  registry and the code uses the worker's own grad, with no URL to match
+  (nn on jsDelivr imports grad by a URL of jsDelivr's choosing, and a second
+  copy of grad is refused). `nn.grad` is that same grad in the calling
+  thread. A lambda saves the name it was registered under rather than its
+  function's `name`, which a minifier changes. A custom loss saves its name since
   `registerLoss`; huber's delta and studentTNLL's nu are saved too, which
   they were not before, and a worker would have trained the defaults.
+- What jobs share runs in order. Jobs sharing a model, a callback object,
+  an `onEpochEnd` or an `onCheckpoint` function form a chain, fitted in
+  one worker in the jobs' order, each job sent only when the one before it
+  is done, so it starts from the state that one left: the shared thing
+  sees the one-thread sequence. Metrics are pure by contract and
+  `learningRateScheduler` is marked stateless, so sharing them chains
+  nothing. Two closures over one variable cannot be seen; that is
+  documented. `ensemble` gives each member its own `earlyStopping` and
+  `modelCheckpoint`, made like the one given; before, the members shared
+  one, so a member could start with the last one's best loss and have its
+  weights restored to them.
 - Not here: one fit split across workers (data-parallel gradients). The
   per-worker gradients would be summed in another order, deterministic for
   a given number of workers but not the one-thread result.

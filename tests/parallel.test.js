@@ -11,7 +11,7 @@ import nn from '../src/index.js';
 import { check } from './runtimes/check.mjs';
 import { register } from './runtimes/custom.mjs';
 
-const setup = new URL('./runtimes/setup-node.mjs', import.meta.url).href;
+const setup = new URL('./runtimes/setup.mjs', import.meta.url).href;
 
 let s = 17;
 const u = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296) * 2 - 1;
@@ -71,6 +71,74 @@ describe('fitMany', () => {
     const r = await check(nn, { grad, setup, register });
     expect(r.report).toMatch(/^identical/);
     expect(r.ok).toBe(true);
+  });
+
+  it('jobs sharing a model or a stateful callback fit one after another, as in one thread', async () => {
+    const make = () => {
+      // A callback whose effect depends on every call before it, across jobs.
+      let calls = 0;
+      const counter = { onEpochEnd(e, logs, ctx) { calls++; ctx.optimizerOptions.learningRate = 0.01 * (1 + (calls % 3)); } };
+      const shared = plain(7);
+      const stopper = nn.callbacks.earlyStopping({ patience: 2 });
+      const list = [
+        { model: plain(1), X, y, options: { ...FIT, callbacks: [counter] } },
+        { model: shared, X, y, options: FIT },
+        { model: plain(2), X, y, options: { ...FIT, epochs: 5, callbacks: [counter] } },
+        { model: shared, X: X.slice(30), y: y.slice(30), options: { ...FIT, epochs: 3 } },
+        { model: plain(3), X, y, options: { ...FIT, epochs: 12, callbacks: [stopper] } },
+        { model: plain(4), X, y, options: { ...FIT, epochs: 12, callbacks: [stopper] } },
+        { model: tabular(5), X, y, options: FIT },
+      ];
+      return { list, calls: () => calls, stopper };
+    };
+    const here = make();
+    const histHere = await nn.fitMany(here.list);
+    const there = make();
+    const histThere = await nn.fitMany(there.list, { workers: 4 });
+    expect(histThere.workers).toBe(4); // four chains: [0, 2], [1, 3], [4, 5], [6]
+    there.list.forEach((j, i) => expect(state(j.model)).toEqual(state(here.list[i].model)));
+    expect([...histThere]).toEqual([...histHere]);
+    expect(there.calls()).toBe(here.calls());
+    expect(there.stopper.getState()).toEqual(here.stopper.getState());
+  });
+
+  it('chains what is shared and stateful, not metrics or a learning-rate schedule', async () => {
+    const { chains } = await import('../src/parallel.js');
+    const schedule = nn.callbacks.learningRateScheduler((e, lr) => lr * 0.9);
+    const mae = (t, p) => t.reduce((a, v, i) => a + Math.abs(v - p[i]), 0) / t.length;
+    const log = () => {};
+    const job = (seed, options) => ({ model: plain(seed), X, y, options });
+    expect(chains([job(1, { callbacks: [schedule], metrics: { mae } }), job(2, { callbacks: [schedule], metrics: { mae } }), job(3, {})])).toEqual([[0], [1], [2]]);
+    expect(chains([job(1, { onEpochEnd: log }), job(2, {}), job(3, { onCheckpoint: log }), job(4, { onEpochEnd: log, onCheckpoint: log })])).toEqual([[0, 2, 3], [1]]);
+  });
+
+  it('an ensemble gives each member its own earlyStopping, and fits them at once', async () => {
+    const fit = { ...FIT, epochs: 15, callbacks: [nn.callbacks.earlyStopping({ patience: 2 })] };
+    const there = await nn.ensemble(tabular(31), X, y, { members: 3, fit, workers: 3 });
+    const template = tabular(31);
+    const alone = Array.from({ length: 3 }, () => template.clone());
+    for (const m of alone) await m.fit(X, y, { ...FIT, epochs: 15, callbacks: [nn.callbacks.earlyStopping({ patience: 2 })] });
+    there.members.forEach((m, i) => expect(state(m)).toEqual(state(alone[i])));
+  });
+
+  it('loads custom code by a setup module that imports nn itself, or by a worker of the application\'s own', async () => {
+    const { Scale, double } = register(nn, grad);
+    const jobsOf = () => [1, 2, 3].map((seed) => ({ model: nn.sequential([nn.input(3), new Scale({ init: 0.5 }), nn.lambda(double), nn.dense(1)], { seed, loss: 'quartic' }), X, y, options: FIT }));
+    const here = jobsOf();
+    await nn.fitMany(here);
+    const imports = jobsOf();
+    const h1 = await nn.fitMany(imports, { workers: 3, setup: new URL('./runtimes/setup-imports.mjs', import.meta.url) });
+    const { Worker } = await import('node:worker_threads');
+    const own = jobsOf();
+    const h2 = await nn.fitMany(own, { workers: 3, createWorker: () => new Worker(new URL('./runtimes/own-worker.mjs', import.meta.url)) });
+    expect([h1.workers, h2.workers]).toEqual([3, 3]);
+    for (const list of [imports, own]) list.forEach((j, i) => expect(state(j.model)).toEqual(state(here[i].model)));
+  });
+
+  it('reports a setup module that fails', async () => {
+    const bad = `data:text/javascript,${encodeURIComponent("export default () => { throw new Error('no layers today'); };")}`;
+    await expect(nn.fitMany([{ model: tabular(1), X, y }, { model: tabular(2), X, y }], { workers: 2, setup: bad }))
+      .rejects.toThrow(/a setup module failed in a worker:[\s\S]*no layers today/);
   });
 
   it('refuses what cannot cross when workers are asked for, and fits it here with auto', async () => {

@@ -16,6 +16,8 @@
  */
 
 export const version = '0.1.2';
+/** The grad nn computes with: custom layers and losses use these Vars and ops. */
+export * as grad from '@tangent.to/grad';
 export { Tensor, Layer, input } from './graph.js';
 export { dense, activations } from './layers/dense.js';
 export { concat, slice, add, lambda, flatten } from './layers/structural.js';
@@ -49,9 +51,10 @@ import { checkGradients } from './check.js';
 import * as losses from './losses.js';
 import { registerLoss } from './losses.js';
 import * as callbacks from './callbacks.js';
+import * as grad from '@tangent.to/grad';
 
 export default {
   version, Tensor, Layer, input, dense, activations, concat, slice, add, lambda, flatten, dropout, concreteDropout, gru, lstm, bidirectional, layerNorm, embedding,
   multiHeadAttention, transformerEncoder, positionalEncoding, globalPool,
-  Model, model, sequential, fromJSON, registerLambda, registerLayer, registerLoss, ensemble, fitMany, checkGradients, losses, callbacks,
+  Model, model, sequential, fromJSON, registerLambda, registerLayer, registerLoss, ensemble, fitMany, checkGradients, losses, callbacks, grad,
 };

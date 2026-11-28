@@ -10,13 +10,15 @@
  * bit the model `model.fit` would have made here.
  *
  * Where it runs: Node (worker_threads), Deno, Bun and browsers (Web Workers,
- * from the page or from inside a worker). A worker imports nn from the URL
- * this module was loaded from, so nn from a CDN, a file or node_modules works
- * without a separate worker file: in a browser the worker is a small `blob:`
- * module that imports that URL, which keeps the page's origin. A bundler
- * that inlines nn into an application chunk changes that URL; such an
- * application passes `workerModule`, the URL of a module that exports nn's
- * `serveWorker` (nn's own entry, for instance).
+ * from the page or from inside a worker). In a browser a worker first starts
+ * from `./worker.js` next to this module, written as
+ * `new Worker(new URL('./worker.js', import.meta.url), { type: 'module' })`,
+ * the form Vite, webpack and Parcel recognize and build into a worker file
+ * of its own; where that cannot start (nn served from another origin, as a
+ * CDN serves it), the worker is a small `blob:` module importing the URL
+ * this module was loaded from, which keeps the page's origin. Node and Deno
+ * start that one directly. An application can also start its own workers,
+ * with `createWorker`.
  *
  * Functions do not travel between threads, so the fit options' functions
  * stay where they are and the worker asks for them. Callbacks, `onEpochEnd`,
@@ -28,11 +30,15 @@
  * copied back. An abort signal is relayed. Code a model needs inside the fit
  * (a custom layer, a lambda, a custom loss) has to exist in the worker: a
  * `setup` module, imported by every worker, registers it there as the
- * calling thread did.
+ * calling thread did. Jobs sharing a model or a stateful function run one
+ * after another, in their order, so that what is shared sees the one-thread
+ * sequence.
  */
 
-import { BUILT_IN_CALLBACK, earlyStopping, modelCheckpoint } from './callbacks.js';
+import * as grad from '@tangent.to/grad';
+import { BUILT_IN_CALLBACK, STATELESS_CALLBACK, earlyStopping, modelCheckpoint } from './callbacks.js';
 import { RELAY, RELAY_TO } from './fit.js';
+import * as nnModule from './index.js';
 import { BUILT_IN_LAYERS, fromJSON } from './serialize.js';
 
 const isDeno = typeof globalThis.Deno !== 'undefined';
@@ -44,6 +50,12 @@ const IN_FIT_WORKER = Symbol.for('@tangent.to/nn.fitWorker');
 // A specifier in a variable, so bundlers for the browser leave it alone.
 const WORKER_THREADS = 'node:worker_threads';
 const REBUILD = { earlyStopping, modelCheckpoint };
+
+/** A new `earlyStopping` or `modelCheckpoint` like `cb`, with fresh state; any other callback as it is. @private */
+export function freshCallback(cb) {
+  const built = cb?.[BUILT_IN_CALLBACK];
+  return built ? REBUILD[built.type](built.config) : cb;
+}
 // The fit options that may hold functions, handled one by one below.
 const RELAYED = ['callbacks', 'onEpochEnd', 'onCheckpoint', 'metrics', 'signal'];
 
@@ -58,41 +70,91 @@ function canSpawn() {
   return isNode || typeof globalThis.Worker === 'function';
 }
 
-/**
- * Start a worker that imports `entry`, then the `setup` modules, and calls
- * the entry's `serveWorker`. Returns `{ post, terminate }` and calls
- * `onMessage(data)` / `onError(error)`.
- */
-async function spawn(entry, setup, onMessage, onError) {
-  const source = `globalThis[Symbol.for('@tangent.to/nn.fitWorker')] = true;
-import(${JSON.stringify(entry)}).then(async (m) => {
-  if (typeof m.serveWorker !== 'function') throw new Error(${JSON.stringify(`${entry} does not export serveWorker`)});
-  for (const url of ${JSON.stringify(setup)}) await import(url);
-  return m.serveWorker();
-});`;
-  if (isNode) {
-    const { Worker } = await import(WORKER_THREADS);
-    // An eval worker is a script; its dynamic import loads nn as a module.
-    const w = new Worker(source, { eval: true });
+/** A Web Worker or a worker_threads Worker as `{ post, terminate }`, its messages to `onMessage`. */
+function connect(w, onMessage, onError, cleanup) {
+  if (typeof w.on === 'function') {
     w.on('message', onMessage);
     w.on('error', onError);
     w.on('exit', (code) => { if (code !== 0) onError(new Error(`a worker exited with code ${code}`)); });
-    return { post: (m) => w.postMessage(m), terminate: () => w.terminate() };
+  } else {
+    w.onmessage = (e) => onMessage(e.data);
+    w.onerror = (e) => {
+      e.preventDefault?.();
+      onError(new Error(e.message || 'the browser gives no reason'));
+    };
   }
-  const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
-  const w = new globalThis.Worker(url, { type: 'module' });
-  w.onmessage = (e) => onMessage(e.data);
-  w.onerror = (e) => {
-    e.preventDefault?.();
-    onError(new Error(e.message || 'a worker failed to start'));
-  };
   return {
     post: (m) => w.postMessage(m),
     terminate: () => {
       w.terminate();
-      URL.revokeObjectURL(url);
+      cleanup?.();
     },
   };
+}
+
+/**
+ * Start a worker with `make()` and wait until it serves: resolves with
+ * `{ post, terminate }` once the worker says it is ready, its later messages
+ * going to `onMessage`; rejects if it fails before.
+ */
+function open(make, onMessage, onError) {
+  return new Promise((resolve, reject) => {
+    let ready = false;
+    let handle = null;
+    Promise.resolve().then(make).then(({ worker, cleanup }) => {
+      handle = connect(worker, (msg) => {
+        if (ready) return onMessage(msg);
+        if (msg?.ready) {
+          ready = true;
+          resolve(handle);
+        }
+      }, (e) => {
+        if (ready) return onError(e);
+        handle.terminate();
+        reject(e);
+      }, cleanup);
+    }).catch(reject);
+  });
+}
+
+/** The source of a worker that imports `entry` and serves. */
+const bootstrap = (entry) => `globalThis[Symbol.for('@tangent.to/nn.fitWorker')] = true;
+import(${JSON.stringify(entry)}).then((m) => {
+  if (typeof m.serveWorker !== 'function') throw new Error(${JSON.stringify(`${entry} does not export serveWorker`)});
+  return m.serveWorker();
+});`;
+
+/** A module worker from a `blob:` URL: the page's origin, whatever origin `entry` has. */
+function blobWorker(entry) {
+  const url = URL.createObjectURL(new Blob([bootstrap(entry)], { type: 'text/javascript' }));
+  return { worker: new globalThis.Worker(url, { type: 'module' }), cleanup: () => URL.revokeObjectURL(url) };
+}
+
+// Set once ./worker.js has failed to start here (nn served from another origin).
+let ownWorkerFails = false;
+
+/**
+ * Start a serving worker, the first way that works: the application's
+ * `createWorker`; in Node an eval worker importing `entry`; in a browser
+ * nn's own ./worker.js (which bundlers see), then a `blob:` module importing
+ * `entry`.
+ */
+async function spawn({ entry, chosen, createWorker }, onMessage, onError) {
+  if (createWorker) return open(async () => ({ worker: await createWorker() }), onMessage, onError);
+  if (isNode) {
+    const { Worker } = await import(/* webpackIgnore: true */ /* @vite-ignore */ WORKER_THREADS);
+    // An eval worker is a script; its dynamic import loads nn as a module.
+    return open(() => ({ worker: new Worker(bootstrap(entry), { eval: true }) }), onMessage, onError);
+  }
+  if (!chosen && !isDeno && !ownWorkerFails) {
+    try {
+      // This exact form, so that bundlers build ./worker.js as a worker.
+      return await open(() => ({ worker: new Worker(new URL('./worker.js', import.meta.url), { type: 'module' }) }), onMessage, onError);
+    } catch {
+      ownWorkerFails = true;
+    }
+  }
+  return open(() => blobWorker(entry), onMessage, onError);
 }
 
 /** The methods a callback has, of those fit calls. */
@@ -138,16 +200,31 @@ function decodeOptions(encoded, ask, abort) {
 }
 
 /**
- * The worker's side: answer `{ id, job }` with `{ id, result }` or
- * `{ id, error }`, asking the calling thread with `{ id, ask, seq }` and
- * taking `{ id, seq, reply }` and `{ abort: id }`. Exported for the worker,
- * which imports nn and calls it; not for use otherwise.
+ * Import the setup modules; one whose default export is a function is
+ * called with this worker's `{ nn, grad }`, so its code needs no imports of
+ * its own and uses the very copies the worker fits with.
+ */
+async function loadSetup(urls) {
+  for (const url of urls) {
+    const m = await import(/* webpackIgnore: true */ /* @vite-ignore */ url);
+    if (typeof m.default === 'function') await m.default({ nn: nnModule.default, grad });
+  }
+}
+
+/**
+ * The worker's side of fitMany. It says `{ ready }`, takes `{ setup }` and
+ * says `{ loaded }` (or `{ failed }`), then answers each `{ id, job }` with
+ * `{ id, result }` or `{ id, error }`, asking the calling thread with
+ * `{ id, ask, seq }` and taking `{ id, seq, reply }` and `{ abort: id }`.
+ * nn's worker.js calls it; so does a module an application starts with
+ * fitMany's `createWorker`, after importing its own code.
  */
 export async function serveWorker() {
+  globalThis[IN_FIT_WORKER] = true;
   let post;
   let listen;
   if (isNode) {
-    const { parentPort } = await import(WORKER_THREADS);
+    const { parentPort } = await import(/* webpackIgnore: true */ /* @vite-ignore */ WORKER_THREADS);
     post = (m) => parentPort.postMessage(m);
     listen = (f) => parentPort.on('message', f);
   } else {
@@ -158,6 +235,15 @@ export async function serveWorker() {
   const aborts = new Map();
   let seq = 0;
   listen(async (msg) => {
+    if (msg.setup !== undefined) {
+      try {
+        await loadSetup(msg.setup);
+        post({ loaded: true });
+      } catch (e) {
+        post({ failed: e?.stack || String(e) });
+      }
+      return;
+    }
     if (msg.reply !== undefined) {
       waiting.get(msg.seq)?.(msg.reply);
       waiting.delete(msg.seq);
@@ -219,10 +305,10 @@ function answer(job, request) {
 }
 
 /** Why a job cannot go to a worker, or null. */
-function cannotCross(model, options, setup) {
+function cannotCross(model, options, hasCode) {
   const json = model.toJSON();
-  if (!setup.length) {
-    const advice = ': register it in a setup module (fitMany\'s setup option)';
+  if (!hasCode) {
+    const advice = ': register it in a setup module (fitMany\'s setup option) or a worker of your own (createWorker)';
     if (json.options.loss === null) return `the model has an unregistered custom loss${advice}, with nn.registerLoss`;
     const types = [];
     const walk = (l) => {
@@ -267,6 +353,37 @@ function apply(job, { params, yStats, rng, states }) {
 }
 
 /**
+ * The jobs in chains that must run one after another, each in the jobs'
+ * order: jobs sharing a model (the second fit continues the first), a
+ * callback object, an `onEpochEnd` or an `onCheckpoint` function. In one
+ * thread such a thing sees every call of the first job, then of the next;
+ * a chain keeps that sequence. Metrics are pure by contract and
+ * `learningRateScheduler` keeps no state, so sharing them chains nothing.
+ * The chains come in the order of their first job.
+ */
+export function chains(jobs) {
+  const root = jobs.map((_, i) => i);
+  const find = (i) => (root[i] === i ? i : (root[i] = find(root[i])));
+  const first = new Map();
+  jobs.forEach((j, i) => {
+    const o = j.options ?? {};
+    const shared = [j.model, o.onEpochEnd, o.onCheckpoint, ...(o.callbacks ?? []).filter((cb) => !cb?.[STATELESS_CALLBACK])];
+    for (const x of shared) {
+      if (x === null || (typeof x !== 'object' && typeof x !== 'function')) continue;
+      if (first.has(x)) root[find(i)] = find(first.get(x));
+      else first.set(x, i);
+    }
+  });
+  const out = new Map();
+  jobs.forEach((_, i) => {
+    const r = find(i);
+    if (!out.has(r)) out.set(r, []);
+    out.get(r).push(i);
+  });
+  return [...out.values()].sort((a, b) => a[0] - b[0]);
+}
+
+/**
  * Fit several models, each on its own data: `model.fit(X, y, options)` for
  * every job, in workers when there are more than one and the environment
  * has them. Each model is fitted in place, exactly as `model.fit` would fit
@@ -276,11 +393,21 @@ function apply(job, { params, yStats, rng, states }) {
  * calling thread, where they were written, in the order a one-thread fit
  * calls them; `ctx.model` there is the job's model holding the worker's
  * current weights, and what a callback changes (`ctx.stop`, the learning
- * rate, the weights) goes back to the worker. Give each job its own callback
- * objects. A model with a custom layer, a lambda or a custom loss needs the
- * code in the workers too: `setup` lists modules every worker imports first,
- * which import nn from the same URL and register it (`registerLayer`,
- * `registerLambda`, `registerLoss`); the calling thread registers it as well.
+ * rate, the weights) goes back to the worker. Jobs that share a model, a
+ * callback object, an `onEpochEnd` or an `onCheckpoint` function fit one
+ * after another in the same worker, in their order, so the shared thing sees
+ * what it sees in one thread; give each job its own to fit them at once.
+ * Metrics are pure by contract and shared freely.
+ *
+ * A model with a custom layer, a lambda or a custom loss needs the code in
+ * the workers too, registered there under the same name (`registerLayer`,
+ * `registerLambda`, `registerLoss`) as in the calling thread. `setup` lists
+ * modules every worker imports first; one whose default export is a
+ * function is called with the worker's `{ nn, grad }`, so its code uses
+ * the worker's own copies and needs no imports. Or `createWorker` starts
+ * the application's own worker module, which imports its code and calls
+ * `serveWorker()`: the way for an application whose bundler builds that
+ * module, with everything it imports.
  *
  * @param {{ model: import('./model.js').Model, X: Array, y: Array, options?: Object }[]} jobs
  * @param {Object} [config]
@@ -290,23 +417,27 @@ function apply(job, { params, yStats, rng, states }) {
  *   an option that cannot be sent) is refused when a number above 1 was
  *   asked for, and runs here with 'auto'.
  * @param {string|URL|Array<string|URL>} [config.setup] - modules every worker imports before fitting
+ * @param {() => (Worker|Promise<Worker>)} [config.createWorker] - starts one worker (a Web
+ *   Worker, or a worker_threads Worker in Node) whose module calls nn's `serveWorker()`
  * @param {string|URL} [config.workerModule] - the module a worker imports, which must export
  *   `serveWorker`; nn's own URL by default
  * @returns {Promise<Object[]>} the histories, in the jobs' order; the array's
  *   `workers` property is the number of workers that ran (0 when every fit
  *   ran in this thread)
  */
-export async function fitMany(jobs, { workers = 1, setup = [], workerModule } = {}) {
+export async function fitMany(jobs, { workers = 1, setup = [], workerModule, createWorker } = {}) {
   if (!Array.isArray(jobs)) throw new Error('fitMany: jobs must be an array of { model, X, y, options }');
   jobs.forEach((j, i) => {
     if (!j || typeof j.model?.fit !== 'function') throw new Error(`fitMany: job ${i} needs a model`);
   });
   const auto = workers === 'auto';
   if (!auto && !(Number.isInteger(workers) && workers >= 1)) throw new Error(`fitMany: workers must be a positive integer or 'auto', got ${workers}`);
+  if (createWorker !== undefined && typeof createWorker !== 'function') throw new Error('fitMany: createWorker must be a function that starts a worker');
   const modules = (Array.isArray(setup) ? setup : [setup]).map(String);
-  const count = Math.min(auto ? cores() : workers, jobs.length);
+  const groups = chains(jobs);
+  const count = Math.min(auto ? cores() : workers, groups.length);
   const here = (j) => j.model.fit(j.X, j.y, j.options ?? {});
-  if (count <= 1 || !canSpawn() || globalThis[IN_FIT_WORKER]) {
+  if (count <= 1 || (!createWorker && !canSpawn()) || globalThis[IN_FIT_WORKER]) {
     const out = [];
     for (const j of jobs) out.push(await here(j));
     return Object.assign(out, { workers: 0 });
@@ -314,30 +445,35 @@ export async function fitMany(jobs, { workers = 1, setup = [], workerModule } = 
 
   const remote = [];
   const local = [];
-  jobs.forEach((j, i) => {
-    const why = cannotCross(j.model, j.options ?? {}, modules);
-    if (why && !auto) throw new Error(`fitMany: job ${i} cannot run in a worker: ${why}. Or use workers: 'auto', which fits such jobs here.`);
-    (why ? local : remote).push(i);
-  });
+  for (const g of groups) {
+    let why = null;
+    for (const i of g) {
+      why = cannotCross(jobs[i].model, jobs[i].options ?? {}, modules.length > 0 || Boolean(createWorker));
+      if (why && !auto) throw new Error(`fitMany: job ${i} cannot run in a worker: ${why}. Or use workers: 'auto', which fits such jobs here.`);
+      if (why) break;
+    }
+    // A chain stays together: one job that must fit here keeps the others here too.
+    (why ? local : remote).push(g);
+  }
   const histories = new Array(jobs.length);
-  const entry = String(workerModule ?? import.meta.url);
+  const how = { entry: String(workerModule ?? import.meta.url), chosen: workerModule !== undefined, createWorker };
   const size = Math.min(count, remote.length);
   await Promise.all([
-    runPool(entry, modules, size, remote, jobs, histories),
-    (async () => { for (const i of local) histories[i] = await here(jobs[i]); })(),
+    runPool(how, modules, size, remote, jobs, histories),
+    (async () => { for (const g of local) for (const i of g) histories[i] = await here(jobs[i]); })(),
   ]);
   return Object.assign(histories, { workers: size });
 }
 
-/** Run the jobs `indices` on `size` workers, each taking the next job when it is free. */
-async function runPool(entry, setup, size, indices, jobs, histories) {
-  if (indices.length === 0) return;
-  const queue = indices.slice();
+/** Run the chains on `size` workers, each taking the next chain when it is free. */
+async function runPool(how, setup, size, groups, jobs, histories) {
+  if (groups.length === 0) return;
+  const queue = groups.map((g) => g.slice());
   const pool = [];
   const unlisten = [];
   try {
     await new Promise((resolve, reject) => {
-      let pending = queue.length;
+      let pending = groups.reduce((a, g) => a + g.length, 0);
       let failed = false;
       const fail = (e) => {
         if (failed) return;
@@ -346,8 +482,10 @@ async function runPool(entry, setup, size, indices, jobs, histories) {
       };
       const next = (w) => {
         if (failed) return;
-        const i = queue.shift();
+        if (!w.chain?.length) w.chain = queue.shift();
+        const i = w.chain?.shift();
         if (i === undefined) return;
+        // Sent now, not before: a chain's next job starts from what the one before left.
         const { model, X, y, options = {} } = jobs[i];
         const signal = options.signal;
         if (signal && !signal.aborted) {
@@ -359,26 +497,33 @@ async function runPool(entry, setup, size, indices, jobs, histories) {
       };
       const start = async () => {
         const w = {};
-        const handle = await spawn(entry, setup, (msg) => {
-          if (msg.ready) return next(w);
-          if (msg.ask) {
-            let reply;
-            try {
-              reply = answer(jobs[msg.id], msg.ask);
-            } catch (e) {
-              return fail(e);
+        let handle;
+        try {
+          handle = await spawn(how, (msg) => {
+            if (msg.loaded) return next(w);
+            if (msg.failed) return fail(new Error(`fitMany: a setup module failed in a worker:\n${msg.failed}`));
+            if (msg.ask) {
+              let reply;
+              try {
+                reply = answer(jobs[msg.id], msg.ask);
+              } catch (e) {
+                return fail(e);
+              }
+              return w.post({ id: msg.id, seq: msg.seq, reply });
             }
-            return w.post({ id: msg.id, seq: msg.seq, reply });
-          }
-          if (msg.error) return fail(new Error(`fitMany: job ${msg.id} failed in a worker:\n${msg.error}`));
-          apply(jobs[msg.id], msg.result);
-          histories[msg.id] = msg.result.history;
-          if (--pending === 0) resolve();
-          else next(w);
-        }, (e) => fail(new Error(`fitMany: a worker failed (${e.message}). If nn is bundled into an application, ` +
-          'pass workerModule: the URL of a module that exports serveWorker from @tangent.to/nn.')));
+            if (msg.error) return fail(new Error(`fitMany: job ${msg.id} failed in a worker:\n${msg.error}`));
+            apply(jobs[msg.id], msg.result);
+            histories[msg.id] = msg.result.history;
+            if (--pending === 0) resolve();
+            else next(w);
+          }, (e) => fail(new Error(`fitMany: a worker failed (${e.message})`)));
+        } catch (e) {
+          throw new Error(`fitMany: a worker failed to start (${e.message}). An application whose bundler does not build ` +
+            'nn\'s worker can start its own with createWorker (see fitMany).');
+        }
         Object.assign(w, handle);
         pool.push(w);
+        w.post({ setup });
       };
       Promise.all(Array.from({ length: size }, start)).catch(fail);
     });

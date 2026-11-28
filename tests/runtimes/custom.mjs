@@ -1,7 +1,7 @@
 /**
  * Custom code for the runtime check: a layer with parameters, a lambda and a
  * loss, registered under names. The calling thread calls `register(nn, grad)`
- * and so does a setup module in every worker (setup-node.mjs here; the
+ * and so does a setup module in every worker (setup.mjs here; the
  * browser harness writes one that imports nn from its CDN URL), each with its
  * own nn and grad, as an application would.
  */

@@ -35,6 +35,16 @@ describe('toJSON / fromJSON', () => {
     expect(nn.fromJSON(json).predict(X.slice(0, 2))).toEqual(m.predict(X.slice(0, 2)));
   });
 
+  it('a lambda saves the name its function was registered under, not the function\'s own (a minifier renames it)', () => {
+    const s = (v) => mul(v, 3); // as a minifier would name it
+    nn.registerLambda('triple', s);
+    const x = nn.input(3);
+    const m = nn.model(x, nn.dense(1)(nn.lambda(s)(x)), { seed: 1 });
+    const json = JSON.parse(JSON.stringify(m));
+    expect(json.layers.find((l) => l.type === 'lambda').config.fnName).toBe('triple');
+    expect(nn.fromJSON(json).predict(X.slice(0, 2))).toEqual(m.predict(X.slice(0, 2)));
+  });
+
   it('a custom loss must be passed back in', () => {
     const x = nn.input(3);
     const custom = Object.assign((yp, yt, w) => nn.losses.mse(yp, yt, w), { head: 'mean', outputs: (m) => m });

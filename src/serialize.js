@@ -6,7 +6,7 @@
 
 import { Layer, Tensor } from './graph.js';
 import { Dense } from './layers/dense.js';
-import { Add, Concat, Flatten, Lambda, Slice } from './layers/structural.js';
+import { Add, Concat, Flatten, LAMBDA_NAMES, Lambda, Slice } from './layers/structural.js';
 import { ConcreteDropout, Dropout } from './layers/dropout.js';
 import { Bidirectional, Recurrent } from './layers/recurrent.js';
 import { Embedding, LayerNorm } from './layers/normalization.js';
@@ -37,6 +37,7 @@ export function registerLayer(type, fromConfig) {
 export function registerLambda(name, fn) {
   if (typeof name !== 'string' || typeof fn !== 'function') throw new Error('registerLambda(name, fn)');
   lambdas.set(name, fn);
+  LAMBDA_NAMES.set(fn, name);
 }
 
 function buildLayer(j) {

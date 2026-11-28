@@ -5,7 +5,7 @@
  * Blundell, 2017); a loop, exposed so the better default is one call away.
  */
 
-import { fitMany } from './parallel.js';
+import { fitMany, freshCallback } from './parallel.js';
 
 /**
  * @param {import('./model.js').Model} model - the template; it is not trained itself
@@ -14,18 +14,29 @@ import { fitMany } from './parallel.js';
  * @param {Object} [options]
  * @param {number} [options.members=5]
  * @param {number[]} [options.seeds] - one per member; drawn from the template's rng otherwise
- * @param {Object} [options.fit] - options passed to each member's `fit`
+ * @param {Object|((member: number) => Object)} [options.fit] - each member's `fit` options, or a
+ *   function of the member's index returning them. Each member gets its own
+ *   `earlyStopping` and `modelCheckpoint`, made like the ones given; another
+ *   callback, an `onEpochEnd` or an `onCheckpoint` given once is shared by
+ *   the members, which then fit one after another (see `fitMany`): a
+ *   function `fit` gives each its own.
  * @param {number|'auto'} [options.workers=1] - fit the members in this many workers
  *   (see `fitMany`); the members are the same either way
+ * @param {string|URL|Array<string|URL>} [options.setup] - see `fitMany`
+ * @param {Function} [options.createWorker] - see `fitMany`
  * @param {string|URL} [options.workerModule] - see `fitMany`
  * @returns {Promise<{ members: import('./model.js').Model[], predict: Function }>}
  */
-export async function ensemble(model, X, y, { members = 5, seeds, fit = {}, workers = 1, workerModule } = {}) {
+export async function ensemble(model, X, y, { members = 5, seeds, fit = {}, workers = 1, setup, createWorker, workerModule } = {}) {
   if (model.sequenceOutput) throw new Error('ensemble: a model with targets per step is not supported in this version');
   // Every clone first, in order, so the seeds drawn from the template are
   // the ones a member-by-member loop draws.
   const list = Array.from({ length: members }, (_, k) => model.clone({ seed: seeds ? seeds[k] : undefined }));
-  await fitMany(list.map((member) => ({ model: member, X, y, options: fit })), { workers, workerModule });
+  const optionsOf = (k) => {
+    const o = typeof fit === 'function' ? fit(k) : fit;
+    return o.callbacks ? { ...o, callbacks: o.callbacks.map(freshCallback) } : o;
+  };
+  await fitMany(list.map((member, k) => ({ model: member, X, y, options: optionsOf(k) })), { workers, setup, createWorker, workerModule });
   return {
     members: list,
     /**

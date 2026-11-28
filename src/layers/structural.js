@@ -68,16 +68,21 @@ export class Add extends Layer {
   }
 }
 
+/** The names functions were registered under with `registerLambda`. @private */
+export const LAMBDA_NAMES = new WeakMap();
+
 /**
  * The escape hatch: a function of the input Var, written in grad ops. It has
  * no parameters, and it reloads only where a function of its name is
- * registered with `registerLambda`, which `fromJSON` says plainly.
+ * registered with `registerLambda`, which `fromJSON` says plainly. The name
+ * saved is the one the function was registered under, else its own `name`
+ * (which a minifier may change): register it before building the model.
  */
 export class Lambda extends Layer {
   constructor(fn, config = {}) {
     if (typeof fn !== 'function') throw new Error('lambda: expected a function of the input Var');
     const { outputShape, name } = config;
-    super('lambda', { outputShape: outputShape ?? null, fnName: config.fnName ?? fn.name ?? null, name });
+    super('lambda', { outputShape: outputShape ?? null, fnName: config.fnName ?? LAMBDA_NAMES.get(fn) ?? (fn.name || null), name });
     this.fn = fn;
   }
   outputShape([shape]) {

@@ -96,31 +96,58 @@ progress from a worker's fit that way. `earlyStopping` and `modelCheckpoint`
 are rebuilt in the worker, and their state copied back, so `getBest()`
 works as usual. An `AbortSignal` is relayed.
 
+Jobs that share a model, a callback object, an `onEpochEnd` or an
+`onCheckpoint` function fit one after another, in their order, so what
+they share sees what it would in one thread; give each job its own to fit
+them at the same time. Metrics and `learningRateScheduler` may be shared.
+Two different functions writing to one variable cannot be detected: keep
+such state per job. `ensemble` gives each member its own `earlyStopping`
+and `modelCheckpoint`; `fit` may be a function of the member's index.
+
 Code a model needs *inside* the fit has to exist in the worker. A custom
 layer, a lambda or a custom loss is registered under a name
 (`registerLayer`, `registerLambda`, `registerLoss`), in the calling thread
-and in a `setup` module that every worker imports first:
+and in every worker, by a `setup` module whose default export is called
+with the worker's own nn and grad:
 
 ```js
-// layers.js: import nn from the same URL the application uses
-import nn from 'https://cdn.jsdelivr.net/npm/@tangent.to/nn@0.2.0/+esm';
-import { mul } from 'https://cdn.jsdelivr.net/npm/@tangent.to/grad@0.4.1/+esm';
-nn.registerLambda('double', function double(v) { return mul(v, 2); });
+// layers.js: no imports, so no URL to keep in step with nn's
+export function register({ nn, grad }) {
+  nn.registerLambda('double', (v) => grad.mul(v, 2));
+}
+export default register;
 
 // the application
-await import(layersUrl); // registers here too
-await nn.fitMany(jobs, { workers: 4, setup: [layersUrl] });
+import { register } from './layers.js';
+register({ nn, grad: nn.grad });          // here
+await nn.fitMany(jobs, { workers: 4, setup: [new URL('./layers.js', import.meta.url)] });
 ```
 
-grad must come from the same URL nn's own build imports it from (on
-jsDelivr, the version its `+esm` file names); a second copy of grad is
-refused by name rather than silently ignored. In a notebook the setup
-module can be a cell's text,
-`URL.createObjectURL(new Blob([code], { type: 'text/javascript' }))`.
+Write custom code with `nn.grad` rather than a grad imported on its own:
+on a CDN they can differ by URL, and a second copy of grad is refused by
+name rather than silently mixed. In a notebook the setup module can be a
+cell's text, `URL.createObjectURL(new Blob([code], { type: 'text/javascript' }))`.
 Without a setup module such a job is refused with `workers: n` and fitted
-in the calling thread with `workers: 'auto'`. An application whose bundler
-inlines nn into its own chunk passes `workerModule`: the URL of a module
-that exports nn's `serveWorker` (nn's own entry, say).
+in the calling thread with `workers: 'auto'`.
+
+Bundled applications need nothing for nn's own layers: Vite, webpack and
+Parcel find nn's worker and build it. For custom code an application can
+start its own workers, which its bundler builds with everything they
+import:
+
+```js
+// fit-worker.js
+import nn, { serveWorker } from '@tangent.to/nn';
+import { register } from './layers.js';
+register({ nn, grad: nn.grad });
+serveWorker();
+
+// the application
+await nn.fitMany(jobs, {
+  workers: 4,
+  createWorker: () => new Worker(new URL('./fit-worker.js', import.meta.url), { type: 'module' }),
+});
+```
 
 ## Transformers
 

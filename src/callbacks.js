@@ -19,6 +19,8 @@
  * make the same one (fitMany) instead of asking the calling thread. @private
  */
 export const BUILT_IN_CALLBACK = Symbol.for('@tangent.to/nn.builtinCallback');
+/** Marks a callback that keeps no state, which jobs may share (fitMany). @private */
+export const STATELESS_CALLBACK = Symbol.for('@tangent.to/nn.statelessCallback');
 
 export function earlyStopping({ patience = 10, minDelta = 0, restoreBest = true, monitor } = {}) {
   let best = Infinity;
@@ -49,9 +51,14 @@ export function earlyStopping({ patience = 10, minDelta = 0, restoreBest = true,
   };
 }
 
-/** A learning-rate schedule: `fn(epoch, currentRate) => rate`, read by the next step. */
+/**
+ * A learning-rate schedule: `fn(epoch, currentRate) => rate`, read by the
+ * next step. `fn` is a pure function of its arguments, so one schedule may
+ * serve several fits at once.
+ */
 export function learningRateScheduler(fn) {
   return {
+    [STATELESS_CALLBACK]: true,
     onEpochEnd(epoch, _logs, ctx) {
       ctx.optimizerOptions.learningRate = fn(epoch + 1, ctx.optimizerOptions.learningRate);
     },

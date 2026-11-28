@@ -22,10 +22,12 @@ const playwright = await import(process.env.PLAYWRIGHT ? pathToFileURL(process.e
 const dir = mkdtempSync(join(tmpdir(), 'nn-runtimes-'));
 
 
+const hits = {};
 /** A request handler for `dir`, and `files` in memory; `cors` adds the header a CDN sends. */
 function handler(files, cors) {
   return (req, res) => {
     const name = new URL(req.url, 'http://x').pathname.slice(1) || 'index.html';
+    hits[name] = (hits[name] ?? 0) + 1;
     const body = files[name] ?? (() => { try { return readFileSync(join(dir, name)); } catch { return null; } })();
     if (body === null) {
       res.writeHead(404).end();
@@ -63,12 +65,12 @@ for (const [out, entry] of [['nn', join(root, 'src/index.js')], ['grad', pkg('gr
     outfile: join(dir, `${out}.js`), logLevel: 'error', plugins: [byUrl],
   });
 }
-const setupModule = `import nn from '${cdnUrl}/nn.js';
-import * as grad from '${cdnUrl}/grad.js';
-import { register } from '${cdnUrl}/custom.js';
-register(nn, grad);`;
-cdn.removeAllListeners('request');
-cdn.on('request', handler({ 'setup.js': setupModule }, true));
+// The setup module takes the worker's nn and grad: it names no URL of theirs.
+const setupModule = `import { register } from '${cdnUrl}/custom.js';
+export default ({ nn, grad }) => register(nn, grad);`;
+// nn's own worker, next to nn.js as dist/worker.js is next to dist/index.js.
+const workerModule = `import { serveWorker } from './nn.js';
+serveWorker();`;
 const page = `<!doctype html><meta charset="utf-8"><script type="module">
   const run = async () => {
     const { default: nn } = await import('${cdnUrl}/nn.js');
@@ -92,8 +94,11 @@ const page = `<!doctype html><meta charset="utf-8"><script type="module">
     worker: await inWorker().catch((e) => ({ ok: false, report: 'error: ' + (e && e.message || e) })),
   }))();
 </script>`;
+cdn.removeAllListeners('request');
+// The same page from nn's own origin too, where nn's worker.js starts instead of a blob: module.
+cdn.on('request', handler({ 'setup.js': setupModule, 'worker.js': workerModule, 'index.html': page }, true));
 const site = await serve({ 'index.html': page }, false);
-const siteUrl = `http://127.0.0.1:${site.address().port}/`;
+const sites = { 'another origin': `http://127.0.0.1:${site.address().port}/`, 'nn\'s origin': `${cdnUrl}/` };
 
 let failed = false;
 try {
@@ -106,18 +111,27 @@ try {
       continue;
     }
     try {
-      const tab = await browser.newPage();
-      const errors = [];
-      tab.on('pageerror', (e) => errors.push(e.message));
-      await tab.goto(siteUrl);
-      const r = await tab.evaluate(() => window.results);
-      for (const [where, res] of Object.entries(r)) {
-        console.log(`${name.padEnd(8)} ${where === 'main' ? 'main thread' : 'in a worker'}: ${res.ok ? 'ok' : 'FAIL'}, ${res.report}`);
-        if (!res.ok) failed = true;
-      }
-      if (errors.length) {
-        console.log(`${name}: page errors: ${errors.join('; ')}`);
-        failed = true;
+      for (const [origin, url] of Object.entries(sites)) {
+        const tab = await browser.newPage();
+        const errors = [];
+        tab.on('pageerror', (e) => errors.push(e.message));
+        const before = hits['worker.js'] ?? 0;
+        await tab.goto(url);
+        const r = await tab.evaluate(() => window.results);
+        const own = (hits['worker.js'] ?? 0) - before;
+        for (const [where, res] of Object.entries(r)) {
+          console.log(`${name.padEnd(8)} ${origin.padEnd(14)} ${where === 'main' ? 'main thread' : 'in a worker'}: ${res.ok ? 'ok' : 'FAIL'}, ${res.report}`);
+          if (!res.ok) failed = true;
+        }
+        // From nn's origin its worker.js must be what starts; from another, the blob: fallback.
+        const expected = origin === 'nn\'s origin' ? own > 0 : own === 0;
+        console.log(`${name.padEnd(8)} ${origin.padEnd(14)} workers from nn's worker.js: ${own} requests${expected ? '' : ' (UNEXPECTED)'}`);
+        if (!expected) failed = true;
+        if (errors.length) {
+          console.log(`${name}: page errors: ${errors.join('; ')}`);
+          failed = true;
+        }
+        await tab.close();
       }
     } finally {
       await browser.close();

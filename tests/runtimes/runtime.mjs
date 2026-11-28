@@ -16,7 +16,7 @@ async function run() {
   const grad = await import('@tangent.to/grad');
   const { check } = await import(checkUrl);
   const { register } = await import(new URL('./custom.mjs', here).href);
-  return check(nn, { grad, register, setup: new URL('./setup-node.mjs', here).href });
+  return check(nn, { grad, register, setup: new URL('./setup.mjs', here).href });
 }
 
 const role = isDeno ? (globalThis.WorkerGlobalScope ? 'worker' : 'main') : ((await import('node:worker_threads')).isMainThread ? 'main' : 'worker');

@@ -1,10 +1,10 @@
 /**
  * The runtime check: the same fits in this thread and in workers, compared
- * bit for bit. `check(nn, { grad, setup, register })` takes nn and grad as
+ * bit for bit. `check(nn, { grad, setup, register, createWorker })` takes nn and grad as
  * the runtime loaded them, so the workers import nn the way an application
  * would (a file, node_modules, a URL on another origin). Used by
  * tests/parallel.test.js, tests/runtimes/runtime.mjs (Node, Deno) and
- * tests/runtimes/browsers.mjs.
+ * tests/runtimes/browsers.mjs and tests/runtimes/bundlers.mjs.
  *
  * Compared: every model (JSON and generator state), every history, and
  * everything the calling thread's functions saw and did: the epochs and logs
@@ -15,7 +15,7 @@
  *
  * @returns {Promise<{ ok: boolean, report: string }>}
  */
-export async function check(nn, { grad, setup, register } = {}) {
+export async function check(nn, { grad, setup, register, createWorker } = {}) {
   let s = 29;
   const u = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296) * 2 - 1;
   const X = Array.from({ length: 80 }, () => [u(), u(), u()]);
@@ -88,11 +88,11 @@ export async function check(nn, { grad, setup, register } = {}) {
 
   const run = async (workers) => {
     const r = jobs();
-    const histories = await nn.fitMany(r.list, { workers, setup });
+    const histories = await nn.fitMany(r.list, { workers, setup, createWorker });
     // A resume, from the relayed run's checkpoint after epoch 4, with fresh callbacks.
     const again = jobs().list[3];
     const from = JSON.parse(r.checkpoints.find(([e]) => e === 3)[1]);
-    const resumed = await nn.fitMany([{ ...again, options: { ...again.options, resume: from } }, jobs().list[0]], { workers, setup });
+    const resumed = await nn.fitMany([{ ...again, options: { ...again.options, resume: from } }, jobs().list[0]], { workers, setup, createWorker });
     return { r, histories, again, resumed, workers: histories.workers };
   };
   const here = await run(1);
@@ -109,6 +109,6 @@ export async function check(nn, { grad, setup, register } = {}) {
   const ok = problems.length === 0 && there.workers === 2;
   return {
     ok,
-    report: `${problems.length ? `DIFFERENT: ${problems.join(', ')}` : 'identical'} (${here.r.list.length} jobs${custom ? ', custom code by setup' : ''}, relayed callbacks, resume); fitted in ${there.workers} workers`,
+    report: `${problems.length ? `DIFFERENT: ${problems.join(', ')}` : 'identical'} (${here.r.list.length} jobs${custom ? `, custom code by ${createWorker ? 'its own worker' : 'setup'}` : ''}, relayed callbacks, resume); fitted in ${there.workers} workers`,
   };
 }

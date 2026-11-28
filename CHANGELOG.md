@@ -67,12 +67,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   metrics and `onCheckpoint` run in the calling thread at the moment the
   fit reaches them, and what they change goes back; an abort is relayed;
   custom layers, lambdas and losses reach the workers through `setup`
-  modules.
+  modules, which may export a function taking the worker's `{ nn, grad }`,
+  or through a worker of the application's own (`createWorker`). Jobs that
+  share a model, a callback, an `onEpochEnd` or an `onCheckpoint` fit one
+  after another, in their order, as in one thread. A bundled application
+  needs no option: Vite, webpack and Parcel build nn's worker
+  (`npm run test:bundlers` checks Vite and webpack).
+- `nn.grad`: the grad nn computes with, for custom layers and losses.
+- `ensemble(..., { fit })` takes a function of the member's index.
 - `nn.registerLoss(name, loss)`: a custom loss saved by name, reloadable,
   and usable in workers.
 
 ### Changed
 - Requires grad 0.4.
+- `dist/index.js` is no longer minified, so that bundlers keep the comments
+  telling them to leave its dynamic imports alone.
 - A model whose graph has a sequence, or a recurrent layer, is written as
   `nn/2`; `fromJSON` reads `nn/1` and `nn/2`, and every other model is still
   written as `nn/1`, which nn 0.1 reads. A format newer than the reader is
@@ -82,6 +91,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   them, `{ X, mask? }`, instead of the `X` tensor alone.
 
 ### Fixed
+- An `ensemble` given `earlyStopping` or `modelCheckpoint` shared one
+  instance across its members: a member started with the previous one's
+  best loss, and could have its weights restored to that member's. Each
+  member now gets its own.
+- A lambda layer saved its function's `name`, which a minifier renames, so
+  a bundled application's model did not reload; it saves the name the
+  function was registered under.
 - A model trained with `huber(delta)` or `studentTNLL({ nu })` reloaded with
   the default delta or nu: the loss's arguments were not saved. They are
   now, in the `nn/2` format, so nn 0.1 refuses such a file instead of

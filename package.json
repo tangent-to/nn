@@ -27,12 +27,13 @@
     "bench": "node bench/run.mjs",
     "bench:profile": "node bench/profile.mjs",
     "references": "python3 tests/references/rnn_reference.py && Rscript tests/references/rnn_reference.R && python3 tests/references/layers_reference.py && Rscript tests/references/layers_reference.R && python3 tests/references/attention_reference.py && Rscript tests/references/attention_reference.R",
-    "build:browser": "esbuild src/index.js --bundle --platform=browser --format=esm --target=es2020 --outfile=dist/index.js --sourcemap --minify --keep-names --external:@tangent.to/*",
+    "build:browser": "esbuild src/index.js --bundle --platform=browser --format=esm --target=es2020 --outfile=dist/index.js --sourcemap --external:@tangent.to/* && node -e \"require('fs').copyFileSync('src/worker.js', 'dist/worker.js')\"",
     "jsr:publish": "deno publish --allow-dirty",
     "jsr:publish:dry-run": "deno publish --dry-run --allow-dirty",
     "deno:check": "deno check src/index.js",
     "deno:lint": "deno lint src/",
-    "version": "node scripts/sync-version.mjs && git add deno.json"
+    "version": "node scripts/sync-version.mjs && git add deno.json",
+    "test:bundlers": "node tests/runtimes/bundlers.mjs"
   },
   "keywords": [
     "neural-network",
