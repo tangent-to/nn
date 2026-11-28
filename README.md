@@ -40,7 +40,8 @@ of the Var; `concat`, `slice`, `add` (a residual connection); `dropout(rate)`;
 which learns its rate, one per input feature with `perFeature`, a relevance
 per variable; `gru(units)` and `lstm(units)` over sequences; `layerNorm()`;
 `embedding(vocabulary, dim)` for a categorical column or a sequence of
-tokens; `flatten()`;
+tokens; `multiHeadAttention(heads)`, `transformerEncoder({ heads, ffDim })`,
+`positionalEncoding()` and `globalPool()` for transformers; `flatten()`;
 `lambda(fn)`, the escape hatch, a function of the input Var in grad ops. A
 layer applied twice shares its weights. A plain stack is
 `nn.sequential([nn.input(4), nn.dense(16, { activation: 'relu' }), nn.dense(1)], options)`:
@@ -65,6 +66,26 @@ schedule, and a non-finite loss that says what usually causes it.
 refit; `ensemble(model, X, y, { members })`; `checkGradients(model, X, y)`
 for whoever writes a loss or a lambda layer; `evaluate(X, y, { metrics })`;
 `summary()`; `toJSON` and `fromJSON`.
+
+## Transformers
+
+```js
+const model = nn.sequential([
+  nn.input([null, 8]),                                // sequences of 8 features, any length
+  nn.positionalEncoding(),                            // attention is blind to order without it
+  nn.transformerEncoder({ heads: 2, ffDim: 32, dropout: 0.1, normFirst: true }),
+  nn.transformerEncoder({ heads: 2, ffDim: 32, dropout: 0.1, normFirst: true }),
+  nn.globalPool(),                                    // mean over the real steps: one vector per sequence
+  nn.dense(3),
+], { loss: 'crossEntropy' });
+```
+
+`multiHeadAttention` and `transformerEncoder` are PyTorch's
+`MultiheadAttention` and `TransformerEncoderLayer`, checked against them and
+against base R. Padded steps are masked out of the attention, so a sequence
+gives the same output, bit for bit, alone or in a batch. Leave out
+`globalPool` and the encoder's output keeps the time axis, for a target at
+every step.
 
 ## Saving
 
@@ -158,9 +179,12 @@ two grad releases it depends on, and the order of work.
 
 ## Where it stops
 
-Dense and recurrent networks, with an output per row or per step.
-Stateful recurrent layers, convolutions and attention are not there yet;
-grad 0.4 has the operations they need. See
+Dense, recurrent and transformer networks, with an output per row or per
+step. Stateful recurrent layers, decoders with causal attention, and
+convolutions are not there yet. Everything runs in float64 on one CPU core:
+a transformer encoder of width 16 over 100 steps trains at about 4 seconds
+per thousand sequences, so this is for small models on scientific data, not
+for language models. See
 [`docs/DESIGN-0.2.md`](docs/DESIGN-0.2.md). No GPU. Monte Carlo dropout's intervals are not calibrated on their
 own; the model reports the epistemic and aleatoric parts so a conformal
 factor from held-out residuals can be applied, and `ensemble` is the better

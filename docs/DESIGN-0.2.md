@@ -115,6 +115,22 @@ with the same predictions and summary.
   input. The reversal is its own inverse, which puts the backward outputs
   back in time order.
 
+## 6c. Attention
+
+- `multiHeadAttention` is self-attention only (query, key and value are the
+  same sequence), with output width equal to input width, as PyTorch's
+  module with one `embed_dim`. Padded keys get a score of −1e9. After the
+  softmax's shift by the row maximum, `exp` of that is exactly 0, so a real
+  step's output is bit for bit what it is alone. Queries at padded steps
+  compute finite values that nothing downstream reads: pooling and the loss
+  weights leave them out.
+- `transformerEncoder` is one block, with the attention, the feed-forward
+  network and the two norms as its parameters (`attention/*`, `ff1/*`,
+  `ff2/*`, `norm1/*`, `norm2/*`), so a stack is a list of blocks. Dropout is
+  drawn by the training loop at PyTorch's three places, like any other
+  dropout mask.
+- No causal mask and no cross-attention yet: an encoder, not a decoder.
+
 ## 7. Authoring and saving
 
 - `sequential` writes the chaining and returns the functional model, so a

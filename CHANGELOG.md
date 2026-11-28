@@ -42,6 +42,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one target per real step (`y[i]` as long as sequence `i`), with a weight
   per sequence or per step; padded steps carry no weight. `predict` returns
   one prediction per real step, Monte Carlo included.
+- **Transformers**: `nn.multiHeadAttention(heads)` (PyTorch's
+  `MultiheadAttention`, self-attention, padded keys masked out),
+  `nn.transformerEncoder({ heads, ffDim, activation, normFirst, dropout })`
+  (PyTorch's `TransformerEncoderLayer`, post- or pre-norm, dropout at its three
+  places), `nn.positionalEncoding()` (sinusoidal) and `nn.globalPool({ mode })`
+  (mean or max over the real steps).
 - **`nn.bidirectional(nn.gru(H))`**, PyTorch's bidirectional layer: each
   sequence also read backward within its own length, with separate weights,
   the two joined on the last axis.
@@ -74,6 +80,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bidirectional GRU and LSTM (last step, every step, stacked) and two
   training objectives with targets per step (MSE, cross-entropy) against
   PyTorch and base R, each sequence run alone, to 1e-12.
+- Attention (one, two and three heads), encoder blocks (post-norm, pre-norm
+  with GELU, stacked with positional encoding and pooling) against PyTorch
+  and base R, each sequence alone, to 1e-12; padded and alone bit for bit.
+  Six deliberate mutations (no scaling, no key mask, heads split on the
+  wrong axis, norms swapped, sin and cos swapped, pooling over padding) each
+  fail tests.
 - Softmax, cross-entropy (labels, probability rows, weights, logits near
   1000), layer normalization and embeddings against PyTorch (values and
   gradients) and base R (values), to 1e-12; an ill-conditioned layer norm

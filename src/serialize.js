@@ -10,12 +10,14 @@ import { Add, Concat, Flatten, Lambda, Slice } from './layers/structural.js';
 import { ConcreteDropout, Dropout } from './layers/dropout.js';
 import { Bidirectional, Recurrent } from './layers/recurrent.js';
 import { Embedding, LayerNorm } from './layers/normalization.js';
+import { GlobalPool, MultiHeadAttention, PositionalEncoding, TransformerEncoder } from './layers/attention.js';
 import { Model } from './model.js';
 import { losses } from './losses.js';
 
 const lambdas = new Map();
 const customLayers = new Map();
-const BUILT_IN = new Set(['dense', 'concat', 'slice', 'add', 'flatten', 'dropout', 'concreteDropout', 'gru', 'lstm', 'lambda', 'layerNorm', 'embedding', 'bidirectional']);
+const BUILT_IN = new Set(['dense', 'concat', 'slice', 'add', 'flatten', 'dropout', 'concreteDropout', 'gru', 'lstm', 'lambda', 'layerNorm', 'embedding', 'bidirectional',
+  'multiHeadAttention', 'transformerEncoder', 'positionalEncoding', 'globalPool']);
 
 /**
  * Register a custom layer type so a model using it can reload: `fromConfig`
@@ -50,6 +52,10 @@ function buildLayer(j) {
     case 'flatten': return new Flatten(c);
     case 'bidirectional': return new Bidirectional(buildLayer(j.inner), c);
     case 'layerNorm': return new LayerNorm(c);
+    case 'multiHeadAttention': return new MultiHeadAttention(c.heads, c);
+    case 'transformerEncoder': return new TransformerEncoder(c);
+    case 'positionalEncoding': return new PositionalEncoding(c);
+    case 'globalPool': return new GlobalPool(c);
     case 'embedding': return new Embedding(c.vocabulary, c.dim, c);
     case 'lambda': {
       const fn = lambdas.get(c.fnName);
