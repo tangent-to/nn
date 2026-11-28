@@ -133,6 +133,31 @@ with the same predictions and summary.
   dropout mask.
 - No causal mask and no cross-attention yet: an encoder, not a decoder.
 
+## 6d. Fitting in parallel
+
+- `fitMany` is the one parallel primitive: independent fits, each model in
+  place. `ensemble` uses it; ds's cross-validation can.
+- A job crosses as the model's JSON, its generator's state, the data and
+  the fit options; it comes back as the parameters, the target scaling, the
+  generator's state and the history. `fromJSON` rebuilds the same model, so
+  the worker runs the same code on the same numbers: the result is bit for
+  bit the calling thread's, which the tests check in every runtime.
+- A worker imports nn from `import.meta.url`, the URL nn itself was loaded
+  from. No separate worker file has to be found next to a bundle or on a
+  CDN. In browsers and Deno the worker is a `blob:` module importing that
+  URL, which keeps the caller's origin and so may import from a CDN; in
+  Node it is a `worker_threads` eval worker doing the same import.
+- A bundler that inlines nn into an application chunk breaks that URL;
+  `workerModule` names the module instead. fitMany's own workers carry a
+  flag, so an application that runs again inside one cannot start workers
+  from there.
+- Functions do not cross. Built-in layers and losses do; a custom layer,
+  a lambda, a custom loss, callbacks and signals do not, and such a job is
+  refused, or fitted in the calling thread under `workers: 'auto'`.
+- Not here: one fit split across workers (data-parallel gradients). The
+  per-worker gradients would be summed in another order, deterministic for
+  a given number of workers but not the one-thread result.
+
 ## 7. Authoring and saving
 
 - `sequential` writes the chaining and returns the functional model, so a

@@ -59,6 +59,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Shape errors name the layer: its given name, its position in a
   `sequential`, and, when a layer computes another shape than it declared,
   both shapes.
+- **`nn.fitMany(jobs, { workers })`** fits independent models (ensemble
+  members, cross-validation folds) in parallel workers, each in place and
+  bit for bit as `fit` would in the calling thread. Node, Deno and browsers,
+  from the main thread or inside a worker, with nn from a CDN, a file or
+  `node_modules`. `ensemble` takes `workers` too. What cannot cross
+  (functions: custom layers and losses, callbacks) is refused, or fitted in
+  the calling thread with `workers: 'auto'`.
 
 ### Changed
 - Requires grad 0.4.

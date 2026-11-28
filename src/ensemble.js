@@ -5,6 +5,8 @@
  * Blundell, 2017); a loop, exposed so the better default is one call away.
  */
 
+import { fitMany } from './parallel.js';
+
 /**
  * @param {import('./model.js').Model} model - the template; it is not trained itself
  * @param {number[][]} X
@@ -13,16 +15,17 @@
  * @param {number} [options.members=5]
  * @param {number[]} [options.seeds] - one per member; drawn from the template's rng otherwise
  * @param {Object} [options.fit] - options passed to each member's `fit`
+ * @param {number|'auto'} [options.workers=1] - fit the members in this many workers
+ *   (see `fitMany`); the members are the same either way
+ * @param {string|URL} [options.workerModule] - see `fitMany`
  * @returns {Promise<{ members: import('./model.js').Model[], predict: Function }>}
  */
-export async function ensemble(model, X, y, { members = 5, seeds, fit = {} } = {}) {
+export async function ensemble(model, X, y, { members = 5, seeds, fit = {}, workers = 1, workerModule } = {}) {
   if (model.sequenceOutput) throw new Error('ensemble: a model with targets per step is not supported in this version');
-  const list = [];
-  for (let k = 0; k < members; k++) {
-    const member = model.clone({ seed: seeds ? seeds[k] : undefined });
-    await member.fit(X, y, fit);
-    list.push(member);
-  }
+  // Every clone first, in order, so the seeds drawn from the template are
+  // the ones a member-by-member loop draws.
+  const list = Array.from({ length: members }, (_, k) => model.clone({ seed: seeds ? seeds[k] : undefined }));
+  await fitMany(list.map((member) => ({ model: member, X, y, options: fit })), { workers, workerModule });
   return {
     members: list,
     /**

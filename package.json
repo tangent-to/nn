@@ -23,6 +23,7 @@
     "prepare": "npm run build:browser",
     "test": "vitest",
     "test:run": "vitest run",
+    "test:runtimes": "node tests/runtimes/runtime.mjs && deno run -A tests/runtimes/runtime.mjs && node tests/runtimes/browsers.mjs",
     "bench": "node bench/run.mjs",
     "bench:profile": "node bench/profile.mjs",
     "references": "python3 tests/references/rnn_reference.py && Rscript tests/references/rnn_reference.R && python3 tests/references/layers_reference.py && Rscript tests/references/layers_reference.R && python3 tests/references/attention_reference.py && Rscript tests/references/attention_reference.R",

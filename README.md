@@ -63,9 +63,36 @@ gradient, which on a few hundred rows is the right tool. `normalizeY`,
 schedule, and a non-finite loss that says what usually causes it.
 
 **Around the model.** `clone()` for a cross-validation fold or a bootstrap
-refit; `ensemble(model, X, y, { members })`; `checkGradients(model, X, y)`
+refit; `ensemble(model, X, y, { members, workers })`; `fitMany(jobs, { workers })`
+for independent fits in parallel; `checkGradients(model, X, y)`
 for whoever writes a loss or a lambda layer; `evaluate(X, y, { metrics })`;
 `summary()`; `toJSON` and `fromJSON`.
+
+## Fitting in parallel
+
+Ensemble members and cross-validation folds are independent fits.
+`fitMany` runs them in workers and fits every model in place:
+
+```js
+// folds: [{ X, y }, …], each fold's training rows
+const jobs = folds.map((f) => ({ model: template.clone(), X: f.X, y: f.y, options: { epochs: 50 } }));
+const histories = await nn.fitMany(jobs, { workers: 'auto' }); // the cores but one
+const members = await nn.ensemble(template, X, y, { members: 5, workers: 5 });
+```
+
+A model fitted in a worker is bit for bit the model `fit` makes in the
+calling thread, so the number of workers changes the time and nothing else.
+It works in Node, Deno and browsers, from the page and from inside a worker
+(a notebook kernel), with nn loaded from a CDN, a file or `node_modules`:
+`npm run test:runtimes` checks all of these. Where no worker can start, the
+fits run one after another, with the same results.
+
+Functions cannot cross into a worker. A model with a custom layer, a lambda
+or a custom loss, and `fit` options with callbacks, `onEpochEnd`, metrics
+or a signal, are refused with `workers: n` and fitted in the calling thread
+with `workers: 'auto'`. An application whose bundler inlines nn into its
+own chunk passes `workerModule`: the URL of a module that exports nn's
+`serveWorker` (nn's own entry, say).
 
 ## Transformers
 
@@ -181,7 +208,8 @@ two grad releases it depends on, and the order of work.
 
 Dense, recurrent and transformer networks, with an output per row or per
 step. Stateful recurrent layers, decoders with causal attention, and
-convolutions are not there yet. Everything runs in float64 on one CPU core:
+convolutions are not there yet. Everything runs in float64, one fit per CPU
+core (`fitMany` spreads independent fits over cores):
 a transformer encoder of width 16 over 100 steps trains at about 4 seconds
 per thousand sequences, so this is for small models on scientific data, not
 for language models. See

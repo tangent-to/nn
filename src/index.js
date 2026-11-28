@@ -27,6 +27,7 @@ export { Model, model } from './model.js';
 export { fromJSON, registerLambda, registerLayer } from './serialize.js';
 export { sequential } from './sequential.js';
 export { ensemble } from './ensemble.js';
+export { fitMany, serveWorker } from './parallel.js';
 export { checkGradients } from './check.js';
 export * as losses from './losses.js';
 export * as callbacks from './callbacks.js';
@@ -42,6 +43,7 @@ import { Model, model } from './model.js';
 import { fromJSON, registerLambda, registerLayer } from './serialize.js';
 import { sequential } from './sequential.js';
 import { ensemble } from './ensemble.js';
+import { fitMany } from './parallel.js';
 import { checkGradients } from './check.js';
 import * as losses from './losses.js';
 import * as callbacks from './callbacks.js';
@@ -49,5 +51,5 @@ import * as callbacks from './callbacks.js';
 export default {
   version, Tensor, Layer, input, dense, activations, concat, slice, add, lambda, flatten, dropout, concreteDropout, gru, lstm, bidirectional, layerNorm, embedding,
   multiHeadAttention, transformerEncoder, positionalEncoding, globalPool,
-  Model, model, sequential, fromJSON, registerLambda, registerLayer, ensemble, checkGradients, losses, callbacks,
+  Model, model, sequential, fromJSON, registerLambda, registerLayer, ensemble, fitMany, checkGradients, losses, callbacks,
 };

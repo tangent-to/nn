@@ -116,7 +116,10 @@ passes used only for an instant.
    than at construction. It would make prediction memory independent of the
    number of steps.
 3. ~~Prediction chunk by steps~~: done in nn 0.2.
-4. **Workers.** Data-parallel training (a batch split across workers, the
+4. **Workers.** Independent fits (ensembles, cross-validation folds): done
+   in nn 0.2, `fitMany`. Four fits of a 20-64-64-1 network on 2000 rows took
+   2.9 s one after another, 1.6 s in two workers and 1.4 s in four (Node;
+   Deno 2.7, 1.3 and 1.0 s), with the same models. Still open: data-parallel training (a batch split across workers, the
    gradients summed) is the largest speed lever left, up to the number of
    cores. Summing per-worker gradients changes the order of the sums. The
    result would be deterministic for a fixed number of workers, but not bit

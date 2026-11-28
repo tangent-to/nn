@@ -16,7 +16,8 @@ import { losses } from './losses.js';
 
 const lambdas = new Map();
 const customLayers = new Map();
-const BUILT_IN = new Set(['dense', 'concat', 'slice', 'add', 'flatten', 'dropout', 'concreteDropout', 'gru', 'lstm', 'lambda', 'layerNorm', 'embedding', 'bidirectional',
+/** Layer types fromJSON rebuilds without registration (a lambda still needs its function). */
+export const BUILT_IN_LAYERS = new Set(['dense', 'concat', 'slice', 'add', 'flatten', 'dropout', 'concreteDropout', 'gru', 'lstm', 'lambda', 'layerNorm', 'embedding', 'bidirectional',
   'multiHeadAttention', 'transformerEncoder', 'positionalEncoding', 'globalPool']);
 
 /**
@@ -28,7 +29,7 @@ const BUILT_IN = new Set(['dense', 'concat', 'slice', 'add', 'flatten', 'dropout
  */
 export function registerLayer(type, fromConfig) {
   if (typeof type !== 'string' || !type || typeof fromConfig !== 'function') throw new Error('registerLayer(type, fromConfig)');
-  if (BUILT_IN.has(type)) throw new Error(`registerLayer: "${type}" is a built-in layer type`);
+  if (BUILT_IN_LAYERS.has(type)) throw new Error(`registerLayer: "${type}" is a built-in layer type`);
   customLayers.set(type, fromConfig);
 }
 
