@@ -96,6 +96,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and for a GRU over ragged sequences. Leaving out any one piece of the saved
   state (generator, moments, order, rate, callbacks, data check) fails a test.
 
+### Development
+- A standing benchmark suite, `npm run bench` (bench/README.md): tabular
+  regression and classification, L-BFGS, GRU, LSTM, a bidirectional GRU and
+  a transformer, each timed for training, prediction and one-row latency,
+  with its peak memory and a fingerprint of its numbers checked against
+  `bench/baseline.json`. `npm run bench:profile` shows where a workload's
+  time goes; `--local` runs both on the sibling checkouts of grad, opt and
+  proba.
+
 ## [0.1.2] - 2026-11-27
 
 ### Fixed

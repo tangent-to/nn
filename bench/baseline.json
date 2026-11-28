@@ -1,0 +1,166 @@
+{
+  "date": "2026-11-28",
+  "machine": {
+    "dependencies": "installed",
+    "node": "v26.10.0",
+    "cpu": "Intel(R) Core(TM) i7-8557U CPU @ 1.70GHz",
+    "cores": 8,
+    "os": "darwin 24.6.0"
+  },
+  "repeat": 3,
+  "results": {
+    "tabular-regression": {
+      "workload": "tabular-regression",
+      "trainMs": 2.395207499999998,
+      "trainUnit": "1000 rows",
+      "firstEpochMs": 20.581818999999996,
+      "compileMs": 15.908604999999994,
+      "predictMsPer1000": 1.48751,
+      "predictCompileMs": 1.9291390000000064,
+      "latencyMs": 0.0041177200260440845,
+      "trainPeakRssMB": 53.35546875,
+      "peakRssMB": 58.015625,
+      "epochs": 4,
+      "fingerprint": {
+        "loss": 0.04187470282083446,
+        "predictions": -2384.726695352219
+      }
+    },
+    "tabular-deep": {
+      "workload": "tabular-deep",
+      "trainMs": 21.478892000000002,
+      "trainUnit": "1000 rows",
+      "firstEpochMs": 69.44550999999998,
+      "compileMs": 26.858548000000013,
+      "predictMsPer1000": 8.294483999999983,
+      "predictCompileMs": 3.712701999999979,
+      "latencyMs": 0.014114348141146822,
+      "trainPeakRssMB": 59.359375,
+      "peakRssMB": 67.484375,
+      "epochs": 4,
+      "fingerprint": {
+        "loss": 0.1517706694544095,
+        "predictions": -2896.4792329989773
+      }
+    },
+    "tabular-lbfgs": {
+      "workload": "tabular-lbfgs",
+      "trainMs": 7.53041300000001,
+      "trainUnit": "10 it",
+      "firstEpochMs": 22.568137,
+      "compileMs": 15.181986000000002,
+      "predictMsPer1000": 2.2772705882352833,
+      "predictCompileMs": 1.696072000000001,
+      "latencyMs": 0.004574533347607325,
+      "trainPeakRssMB": 53.61328125,
+      "peakRssMB": 56.5390625,
+      "epochs": 6,
+      "fingerprint": {
+        "loss": 0.007799068925355882,
+        "predictions": -352.7476590728967
+      }
+    },
+    "classification": {
+      "workload": "classification",
+      "trainMs": 4.449294999999999,
+      "trainUnit": "1000 rows",
+      "firstEpochMs": 26.714286,
+      "compileMs": 17.876269000000008,
+      "predictMsPer1000": 2.758916499999998,
+      "predictCompileMs": 2.145932000000002,
+      "latencyMs": 0.006071411772930646,
+      "trainPeakRssMB": 54.1171875,
+      "peakRssMB": 62.83203125,
+      "epochs": 4,
+      "fingerprint": {
+        "loss": 0.23356387343744164,
+        "predictions": 14037.806864296905
+      }
+    },
+    "gru": {
+      "workload": "gru",
+      "trainMs": 8096.51396875,
+      "trainUnit": "1000 rows",
+      "firstEpochMs": 2370.1493560000004,
+      "compileMs": 289.86575300000004,
+      "predictMsPer1000": 2994.862687500003,
+      "predictCompileMs": 600.4279369999986,
+      "latencyMs": 3.194511357142801,
+      "trainPeakRssMB": 297.02734375,
+      "peakRssMB": 584.37109375,
+      "epochs": 3,
+      "fingerprint": {
+        "loss": 0.5795487278042231,
+        "predictions": -116.39217702481132
+      }
+    },
+    "gru-ragged": {
+      "workload": "gru-ragged",
+      "trainMs": 7392.378722656249,
+      "trainUnit": "1000 rows",
+      "firstEpochMs": 2155.946983,
+      "compileMs": 270.88449200000036,
+      "predictMsPer1000": 2984.14146875,
+      "predictCompileMs": 612.7715860000008,
+      "latencyMs": 1.5801489333332939,
+      "trainPeakRssMB": 320.48046875,
+      "peakRssMB": 637.921875,
+      "epochs": 3,
+      "fingerprint": {
+        "loss": 0.5767753548989347,
+        "predictions": -160.42364665985028
+      }
+    },
+    "lstm": {
+      "workload": "lstm",
+      "trainMs": 10612.795306640624,
+      "trainUnit": "1000 rows",
+      "firstEpochMs": 3001.299536,
+      "compileMs": 298.8820929999997,
+      "predictMsPer1000": 3902.435230468747,
+      "predictCompileMs": 678.6645710000012,
+      "latencyMs": 4.120108499999939,
+      "trainPeakRssMB": 312.5859375,
+      "peakRssMB": 572.046875,
+      "epochs": 3,
+      "fingerprint": {
+        "loss": 0.5638945340082893,
+        "predictions": 80.36812615192231
+      }
+    },
+    "bigru-per-step": {
+      "workload": "bigru-per-step",
+      "trainMs": 2415.8497558593754,
+      "trainUnit": "1000 rows",
+      "firstEpochMs": 784.896415,
+      "compileMs": 164.59448300000008,
+      "predictMsPer1000": 1047.8009453125007,
+      "predictCompileMs": 286.5074749999999,
+      "latencyMs": 0.44964908490566197,
+      "trainPeakRssMB": 212.69140625,
+      "peakRssMB": 506.2265625,
+      "epochs": 3,
+      "fingerprint": {
+        "loss": 0.645266014637886,
+        "predictions": -33.82184021594507
+      }
+    },
+    "transformer": {
+      "workload": "transformer",
+      "trainMs": 1364.568421875,
+      "trainUnit": "1000 rows",
+      "firstEpochMs": 466.581302,
+      "compileMs": 117.25178599999998,
+      "predictMsPer1000": 605.3272265624994,
+      "predictCompileMs": 127.43460000000027,
+      "latencyMs": 0.5722410714285745,
+      "trainPeakRssMB": 121.98828125,
+      "peakRssMB": 203.6484375,
+      "epochs": 3,
+      "fingerprint": {
+        "loss": 0.7502890980149269,
+        "predictions": 121.87325293243627
+      }
+    }
+  }
+}
