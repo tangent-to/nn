@@ -5,7 +5,6 @@
  */
 
 import { drawStochastic } from './fit.js';
-import { rowsTensor } from './model.js';
 
 /**
  * @param {import('./model.js').Model} model
@@ -19,13 +18,13 @@ import { rowsTensor } from './model.js';
  */
 export function checkGradients(model, X, y, { h = 1e-6, perTensor = 3, seed = 1 } = {}) {
   const yRows = Array.isArray(y[0]) ? y : y.map((v) => [v]);
-  const Xt = rowsTensor(X, model.inputShape[0], 'checkGradients');
-  const n = Xt.shape[0];
+  const inputs = model.inputFeed(X, 'checkGradients');
+  const n = inputs.X.shape[0];
   // Masks drawn once and reused, so the finite differences see one objective.
   const rng = { float: (() => { let s = seed >>> 0; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296); })() };
   const feed = {
-    ...model.targetFeed(Xt, yRows, undefined, 'checkGradients'),
-    ...drawStochastic(model, n, rng),
+    ...model.targetFeed(inputs, yRows, undefined, 'checkGradients'),
+    ...drawStochastic(model, n, rng, inputs.X.shape[1]),
     ...(model.hasRegularizers ? { 'nn/invTauN': 1 / n } : {}),
   };
   const step = model.compiled('train');

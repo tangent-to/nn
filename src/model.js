@@ -6,7 +6,7 @@
 
 import { add, compile, jacobian, reshape, variable } from '@tangent.to/grad';
 import { createRng } from '@tangent.to/proba';
-import { Layer, Tensor } from './graph.js';
+import { Layer, Tensor, shapeText } from './graph.js';
 import { fit as runFit, fitSync as runFitSync, drawStochastic } from './fit.js';
 import { losses as builtinLosses, mse } from './losses.js';
 
@@ -29,6 +29,52 @@ export function rowsTensor(X, d, what) {
   return { data, shape: [n, width] };
 }
 
+/**
+ * Sequences as a padded batch: `X` is an array of sequences, each an array of
+ * steps, each step `F` values (or one number when `F` is 1). Shorter
+ * sequences are padded at the end with zeros up to `T`, or to the longest
+ * when `T` is null, and `mask` (`[n, T]`, 1 for a real step) says which steps
+ * are real. The mask is left out when every sequence fills the batch.
+ * @returns {{ X: { data: Float64Array, shape: number[] }, mask?: { data: Float64Array, shape: number[] } }}
+ */
+export function sequenceTensor(X, [T, F], what) {
+  if (!Array.isArray(X) || X.length === 0) throw new Error(`${what}: expected a non-empty array of sequences`);
+  const n = X.length;
+  let longest = 0;
+  for (let i = 0; i < n; i++) {
+    const seq = X[i];
+    if (!Array.isArray(seq) || seq.length === 0) {
+      throw new Error(`${what}: sequence ${i} must be a non-empty array of steps, each of ${F} value${F === 1 ? '' : 's'}`);
+    }
+    if (T !== null && seq.length > T) throw new Error(`${what}: sequence ${i} has ${seq.length} steps; the model takes at most ${T}`);
+    longest = Math.max(longest, seq.length);
+  }
+  const steps = T ?? longest;
+  const data = new Float64Array(n * steps * F);
+  const mask = new Float64Array(n * steps);
+  let ragged = false;
+  for (let i = 0; i < n; i++) {
+    const seq = X[i];
+    if (seq.length < steps) ragged = true;
+    for (let t = 0; t < seq.length; t++) {
+      const step = seq[t];
+      const at = (i * steps + t) * F;
+      if (F === 1 && typeof step === 'number') {
+        data[at] = step;
+      } else if ((Array.isArray(step) || step instanceof Float64Array) && step.length === F) {
+        for (let j = 0; j < F; j++) data[at + j] = step[j];
+      } else {
+        const got = Array.isArray(step) || step instanceof Float64Array ? `${step.length} values` : typeof step;
+        throw new Error(`${what}: sequence ${i}, step ${t} has ${got}, expected ${F} value${F === 1 ? '' : 's'}`);
+      }
+      mask[i * steps + t] = 1;
+    }
+  }
+  const feed = { X: { data, shape: [n, steps, F] } };
+  if (ragged) feed.mask = { data: mask, shape: [n, steps] };
+  return feed;
+}
+
 function resolveLoss(loss) {
   if (typeof loss === 'function') return loss;
   if (typeof loss === 'string') {
@@ -38,6 +84,8 @@ function resolveLoss(loss) {
   }
   throw new Error('loss: expected a function or the name of a built-in loss');
 }
+
+const RECURRENT = new Set(['gru', 'lstm']);
 
 export class Model {
   /**
@@ -55,6 +103,9 @@ export class Model {
   constructor(input, output, options = {}) {
     if (!(input instanceof Tensor) || input.layer !== null) throw new Error('model: input must be the tensor nn.input() returned');
     if (!(output instanceof Tensor)) throw new Error('model: output must be a tensor');
+    if (output.shape.length !== 1) {
+      throw new Error(`model: the output must be a vector per row, got ${shapeText(output.shape)}. A recurrent layer with returnSequences: true returns every step; end the stack with one that returns the last step.`);
+    }
     this.options = { loss: 'mse', normalizeY: false, name: 'model', ...options };
     this.name = this.options.name;
     this.loss = resolveLoss(this.options.loss ?? mse);
@@ -128,6 +179,12 @@ export class Model {
   get outputShape() {
     return this.output.shape;
   }
+  /** The batch as the graph's inputs: `{ X }`, plus `mask` for sequences of unequal length. */
+  inputFeed(X, what) {
+    const shape = this.inputShape;
+    return shape.length === 1 ? { X: rowsTensor(X, shape[0], what) } : sequenceTensor(X, shape, what);
+  }
+
   get nParams() {
     return Object.values(this.params).reduce((a, t) => a + t.data.length, 0);
   }
@@ -152,7 +209,7 @@ export class Model {
     const n = feedVars.X.shape[0];
     for (const t of this.tensors) {
       if (!t.layer) continue;
-      const ctx = { training, feed: feedVars, name: t.layer.name, n };
+      const ctx = { training, feed: feedVars, name: t.layer.name, n, mask: feedVars.mask ?? null };
       values.set(t.id, t.layer.compute(this.layerParams(paramVars, t.layer), t.inputs.map((i) => values.get(i.id)), ctx));
     }
     return values.get(this.output.id);
@@ -197,13 +254,13 @@ export class Model {
 
   /** The loss on `(X, y)` in inference mode, on the standardized scale when `normalizeY`. */
   evaluate(X, y, { sampleWeight } = {}) {
-    const feed = this.targetFeed(rowsTensor(X, this.inputShape[0], 'evaluate'), y, sampleWeight, 'evaluate');
+    const feed = this.targetFeed(this.inputFeed(X, 'evaluate'), y, sampleWeight, 'evaluate');
     return this.compiled('eval').value(this.params, feed);
   }
 
-  /** `{ X, y, w }` for a loss, with `y` standardized when the model does that. */
-  targetFeed(Xt, y, sampleWeight, what) {
-    const n = Xt.shape[0];
+  /** The inputs plus `{ y, w }` for a loss, with `y` standardized when the model does that. */
+  targetFeed(inputs, y, sampleWeight, what) {
+    const n = inputs.X.shape[0];
     if (!Array.isArray(y) || y.length === 0) throw new Error(`${what}: y: expected a non-empty array of rows`);
     if (y.length !== n) throw new Error(`${what}: ${n} rows of X but ${y.length} of y`);
     const is2d = Array.isArray(y[0]) || y[0] instanceof Float64Array;
@@ -256,7 +313,7 @@ export class Model {
       }
     }
     return {
-      X: Xt,
+      ...inputs,
       y: { data: yData, shape: [n, m] },
       w: { data: wData, shape: [n, m] },
     };
@@ -271,12 +328,18 @@ export class Model {
    * on the prediction scale. Aleatoric spread comes from the Gaussian head.
    * `predict(X, { returnStd: true })` on a Gaussian head returns
    * `{ mean, std }` from the noise column alone.
+   *
+   * Rows go through in chunks of `batchSize`: the compiled pass keeps a buffer
+   * per node for the rows it was given, which for a recurrent layer unrolled
+   * over many steps is large. Rows are independent, so the chunking changes
+   * no value.
    */
-  predict(X, { samples, seed, returnStd = false } = {}) {
-    const Xt = rowsTensor(X, this.inputShape[0], 'predict');
-    const n = Xt.shape[0];
+  predict(X, { samples, seed, returnStd = false, batchSize = 128 } = {}) {
+    if (!(Number.isInteger(batchSize) && batchSize >= 1)) throw new Error(`predict: batchSize must be a positive integer, got ${batchSize}`);
+    const inputs = this.inputFeed(X, 'predict');
+    const n = inputs.X.shape[0];
     if (!samples) {
-      const out = this.decode(this.compiled('forward').value(this.params, { X: Xt }));
+      const out = this.decode(this.forwardRows('forward', inputs, batchSize));
       if (returnStd) {
         if (!out.sd) throw new Error('returnStd needs a Gaussian head; this model predicts no noise');
         return { mean: out.mean, std: out.sd };
@@ -290,8 +353,9 @@ export class Model {
     const epistemic = new Float64Array(n * width);
     const aleatoric = new Float64Array(n * width);
     for (let s = 0; s < samples; s++) {
-      const feed = { X: Xt, ...drawStochastic(this, n, rng) };
-      const raw = this.compiled('forwardMC').value(this.params, feed);
+      // Masks for every row at once, then chunked: the draws do not depend on batchSize.
+      const feed = { ...inputs, ...drawStochastic(this, n, rng, inputs.X.shape[1]) };
+      const raw = this.forwardRows('forwardMC', feed, batchSize);
       const { mean, sd } = this.decode(raw);
       const count = s + 1;
       const pastWeight = Math.sqrt(s / count);
@@ -320,6 +384,24 @@ export class Model {
       epistemic: shape(epistemic),
       aleatoric: shape(aleatoric),
     };
+  }
+
+  /** A compiled forward pass over `feed`, `batchSize` rows at a time: the raw output rows. */
+  forwardRows(which, feed, batchSize) {
+    const n = feed.X.shape[0];
+    const run = this.compiled(which);
+    if (n <= batchSize) return run.value(this.params, feed);
+    const out = [];
+    for (let a = 0; a < n; a += batchSize) {
+      const b = Math.min(n, a + batchSize);
+      const chunk = {};
+      for (const [k, t] of Object.entries(feed)) {
+        const d = t.data.length / t.shape[0];
+        chunk[k] = { data: t.data.subarray(a * d, b * d), shape: [b - a, ...t.shape.slice(1)] };
+      }
+      for (const row of run.value(this.params, chunk)) out.push(row);
+    }
+    return out;
   }
 
   /** Raw output rows back on the target scale, per the loss head. */
@@ -352,6 +434,7 @@ export class Model {
    * mean column, one row per mean column otherwise, on the target scale.
    */
   predictGradient(x) {
+    if (this.inputShape.length !== 1) throw new Error('predictGradient: not available for sequence inputs in this version');
     const d = this.inputShape[0];
     if (!Array.isArray(x) || x.length !== d) throw new Error(`predictGradient: expected one row of ${d} features`);
     const paramVars = {};
@@ -396,14 +479,15 @@ export class Model {
 
   /** Layers, output shapes and parameter counts, as text. */
   summary() {
-    const lines = [`${this.name}: ${this.inputShape[0]} features in, ${this.outputShape[0]} out, seed ${this.seed}`];
+    const into = this.inputShape.length === 1 ? `${this.inputShape[0]} features` : `sequences [${this.inputShape.map((d) => d ?? 'T').join('×')}]`;
+    const lines = [`${this.name}: ${into} in, ${this.outputShape[0]} out, seed ${this.seed}`];
     const width = Math.max(...this.layers.map((l) => l.name.length), 5);
     for (const t of [...this.tensors].sort((a, b) => a.id - b.id)) {
       if (!t.layer) continue;
       const lp = this.layerParams(this.params, t.layer);
       const count = Object.values(lp).reduce((a, p) => a + p.data.length, 0);
       const extra = t.layer.type === 'concreteDropout' ? `  p = ${t.layer.rate(lp).map((p) => p.toFixed(3)).join(', ')}` : '';
-      lines.push(`  ${t.layer.name.padEnd(width)}  ${t.layer.type.padEnd(15)} [${t.shape.join('×')}]  ${count} params${extra}`);
+      lines.push(`  ${t.layer.name.padEnd(width)}  ${t.layer.type.padEnd(15)} [${t.shape.map((d) => d ?? 'T').join('×')}]  ${count} params${extra}`);
     }
     lines.push(`  ${this.nParams} parameters${this.yStats ? ', targets standardized' : ''}`);
     return lines.join('\n');
@@ -421,8 +505,11 @@ export class Model {
       if (l.type === 'concreteDropout') j.inner = layerJSON(l.inner);
       return j;
     };
+    // nn/1 readers (nn 0.1) know vectors per row and the 0.1 layers; write
+    // nn/2 only for a model they could not rebuild.
+    const v2 = tensors.some((t) => t.shape.length !== 1) || this.layers.some((l) => RECURRENT.has(l.type));
     return {
-      format: 'nn/1',
+      format: v2 ? 'nn/2' : 'nn/1',
       name: this.name,
       seed: this.seed,
       options: { loss: this.loss.lossName ?? null, normalizeY: this.options.normalizeY },

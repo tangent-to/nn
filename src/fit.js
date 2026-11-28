@@ -12,7 +12,6 @@
  */
 
 import { adamStep, gradientStep, lbfgs, momentumStep, rmspropStep } from '@tangent.to/opt';
-import { rowsTensor } from './model.js';
 
 const STEPS = { adam: adamStep, sgd: gradientStep, momentum: momentumStep, rmsprop: rmspropStep };
 const LBFGS_CHUNK = 10;
@@ -20,12 +19,13 @@ const LBFGS_CHUNK = 10;
 /**
  * Draw one batch's masks and noise for every stochastic layer, from the
  * model's `stochastic` map: `{ key: { kind: 'dropout' | 'uniform', p, shape } }`.
+ * A shape's open sequence length (`null`) is the batch's, `steps`.
  */
-export function drawStochastic(model, n, rng) {
+export function drawStochastic(model, n, rng, steps = null) {
   const feed = {};
   for (const [key, spec] of Object.entries(model.stochastic)) {
-    const d = spec.shape[0];
-    const data = new Float64Array(n * d);
+    const dims = spec.shape.map((d) => d ?? steps);
+    const data = new Float64Array(n * dims.reduce((a, b) => a * b, 1));
     if (spec.kind === 'dropout') {
       const keep = 1 / (1 - spec.p);
       for (let i = 0; i < data.length; i++) data[i] = rng.float() < spec.p ? 0 : keep;
@@ -33,17 +33,24 @@ export function drawStochastic(model, n, rng) {
       // Uniform noise for a concrete mask, kept off 0 and 1 where its logit diverges.
       for (let i = 0; i < data.length; i++) data[i] = Math.min(1 - 1e-7, Math.max(1e-7, rng.float()));
     }
-    feed[key] = { data, shape: [n, d] };
+    feed[key] = { data, shape: [n, ...dims] };
   }
   return feed;
 }
 
-/** Rows `idx` of a `[n, d]` tensor as a fresh tensor. */
+/** Rows `idx` (along the first axis) of a tensor of any rank, as a fresh tensor. */
 function gather(t, idx) {
-  const d = t.shape[1];
+  const d = t.data.length / t.shape[0];
   const out = new Float64Array(idx.length * d);
   for (let k = 0; k < idx.length; k++) out.set(t.data.subarray(idx[k] * d, idx[k] * d + d), k * d);
-  return { data: out, shape: [idx.length, d] };
+  return { data: out, shape: [idx.length, ...t.shape.slice(1)] };
+}
+
+/** The graph's inputs, `{ X, mask? }`, at rows `idx`. */
+function gatherInputs(inputs, idx) {
+  const out = { X: gather(inputs.X, idx) };
+  if (inputs.mask) out.mask = gather(inputs.mask, idx);
+  return out;
 }
 
 function shuffle(idx, rng) {
@@ -128,9 +135,8 @@ export function* epochs(model, X, y, options = {}) {
     validationSplit = 0, validationData, shuffle: doShuffle = true, clipNorm, metrics = {},
     callbacks = [], onEpochEnd, signal, precision = 1, verbose = false, optimizerOptions = {},
   } = options;
-  const d = model.inputShape[0];
-  const Xall = rowsTensor(X, d, 'fit: X');
-  const n = Xall.shape[0];
+  const Xall = model.inputFeed(X, 'fit: X');
+  const n = Xall.X.shape[0];
   const yRows = Array.isArray(y[0]) ? y : y.map((v) => [v]);
   if (yRows.length !== n) throw new Error(`fit: ${n} rows of X but ${yRows.length} of y`);
   if (sampleWeight && sampleWeight.length !== n) throw new Error('fit: sampleWeight needs one weight per row');
@@ -169,7 +175,7 @@ export function* epochs(model, X, y, options = {}) {
     model.yStats = { mean, sd };
   }
 
-  const trainFeed = model.targetFeed(gather(Xall, trainIdx), rowsOf(trainIdx), weightsOf(trainIdx), 'fit');
+  const trainFeed = model.targetFeed(gatherInputs(Xall, trainIdx), rowsOf(trainIdx), weightsOf(trainIdx), 'fit');
   let totalTrainWeight = 0;
   for (let i = 0; i < trainFeed.w.data.length; i++) totalTrainWeight += trainFeed.w.data[i];
   if (!(totalTrainWeight > 0)) throw new Error('fit: total training sampleWeight must be > 0');
@@ -177,9 +183,9 @@ export function* epochs(model, X, y, options = {}) {
   let valFeed = null;
   if (validationData) {
     const [Xv, yv, wv] = validationData;
-    valFeed = model.targetFeed(rowsTensor(Xv, d, 'fit: validation X'), yv, wv, 'fit');
+    valFeed = model.targetFeed(model.inputFeed(Xv, 'fit: validation X'), yv, wv, 'fit');
   } else if (valIdx.length) {
-    valFeed = model.targetFeed(gather(Xall, valIdx), rowsOf(valIdx), weightsOf(valIdx), 'fit');
+    valFeed = model.targetFeed(gatherInputs(Xall, valIdx), rowsOf(valIdx), weightsOf(valIdx), 'fit');
     let valWeight = 0;
     for (let i = 0; i < valFeed.w.data.length; i++) valWeight += valFeed.w.data[i];
     if (!(valWeight > 0)) valFeed = null;
@@ -279,10 +285,10 @@ export function* epochs(model, X, y, options = {}) {
       for (let k = 0; k < wBatch.data.length; k++) batchWeight += wBatch.data[k];
       if (!(batchWeight > 0)) continue;
       const feed = {
-        X: gather(trainFeed.X, idx),
+        ...gatherInputs(trainFeed, idx),
         y: gather(trainFeed.y, idx),
         w: wBatch,
-        ...drawStochastic(model, idx.length, rng),
+        ...drawStochastic(model, idx.length, rng, trainFeed.X.shape[1]),
         ...regFeed,
       };
       const { value, gradient } = step(model.params, feed);

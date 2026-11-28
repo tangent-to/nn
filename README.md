@@ -33,13 +33,14 @@ JSON.stringify(model);                     // architecture + weights, for an app
 
 ## What is in it
 
-**Layers.** `input(d)`, `dense(units, { activation, useBias, init })` with
+**Layers.** `input(d)` or `input([steps, features])`, `dense(units, { activation, useBias, init })` with
 `linear`, `relu`, `tanh`, `sigmoid`, `softplus`, `elu`, `gelu` or a function
 of the Var; `concat`, `slice`, `add` (a residual connection); `dropout(rate)`;
 `concreteDropout(denseLayer, { perFeature, temperature, priorLengthScale })`,
 which learns its rate, one per input feature with `perFeature`, a relevance
-per variable; `lambda(fn)`, the escape hatch, a function of the input Var in
-grad ops. A layer applied twice shares its weights.
+per variable; `gru(units)` and `lstm(units)` over sequences; `lambda(fn)`,
+the escape hatch, a function of the input Var in grad ops. A layer applied
+twice shares its weights.
 
 **Losses.** `mse`, `mae`, `huber(delta)`, and the likelihood losses over
 proba's densities: `gaussianNLL` on a `[mean, log sd]` output, `studentTNLL({
@@ -59,16 +60,50 @@ refit; `ensemble(model, X, y, { members })`; `checkGradients(model, X, y)`
 for whoever writes a loss or a lambda layer; `summary()`; `toJSON` and
 `fromJSON`.
 
+## Sequences
+
+```js
+const x = nn.input([null, 3]);                      // any number of steps, 3 features each
+const h = nn.gru(32, { returnSequences: true })(x); // [T, 32]: every step
+const out = nn.dense(1)(nn.lstm(16)(h));            // the last step, [16], then a head
+
+const model = nn.model(x, out, { normalizeY: true, seed: 1 });
+model.summary();                                    // shapes per layer, T for the open length
+await model.fit(sequences, y, { epochs: 50, batchSize: 32 });
+model.predict([[[0.1, 2, -1], [0.3, 1, 0]]]);      // one sequence of two steps
+```
+
+A row is a sequence: an array of steps, each an array of the features (or
+one number when there is one feature). Sequences may differ in length.
+`fit` and `predict` pad a batch at the end and pass a mask that the
+recurrent layers read, so a padded step changes neither the state nor the
+gradient: a sequence gives exactly the same prediction alone as inside a
+batch. `input([T, F])` fixes the length at `T` instead, padding shorter
+sequences and refusing longer ones. A `dense` layer on a sequence applies the
+same weights at every step.
+
+The GRU and LSTM are PyTorch's, gate for gate (the GRU with its two biases,
+the reset gate applied after the recurrent product), from a zero state, with
+Keras's initialization: Glorot-uniform input weights, orthogonal recurrent
+weights, and the LSTM's forget bias at 1. On padded, masked batches they are
+checked against PyTorch's outputs and gradients for each sequence run alone,
+and against the equations written out in base R, in float64.
+
+The model's output is one vector per row: end a stack with a recurrent layer
+that returns its last step. A GRU of 64 units over 100 steps of 10 features
+trains at about 8 seconds per thousand sequences, on one core.
+
 The design note, [`docs/DESIGN-0.1.md`](docs/DESIGN-0.1.md), records why
 this is a package of its own, what it borrows from the rest of the suite, the
 two grad releases it depends on, and the order of work.
 
 ## Where it stops
 
-Rank two: matrices and vectors, so dense networks. Recurrent and
-convolutional layers, normalization layers and a multiclass softmax wait for
-grad 0.4 (reductions by axis, a column broadcast, `gather`); see section 7 of
-the note. No GPU. Monte Carlo dropout's intervals are not calibrated on their
+Dense and recurrent networks with one vector output per row. Targets per
+step (sequence to sequence), bidirectional and stateful recurrent layers,
+convolutions, normalization layers, embeddings and a multiclass softmax are
+not there yet; grad 0.4 has the operations they need. See
+[`docs/DESIGN-0.2.md`](docs/DESIGN-0.2.md). No GPU. Monte Carlo dropout's intervals are not calibrated on their
 own; the model reports the epistemic and aleatoric parts so a conformal
 factor from held-out residuals can be applied, and `ensemble` is the better
 default when five fits are affordable.

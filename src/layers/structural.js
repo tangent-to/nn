@@ -1,21 +1,32 @@
 import { add as gradAdd, concat as gradConcat, slice as gradSlice } from '@tangent.to/grad';
-import { Layer, callable } from '../graph.js';
+import { Layer, callable, shapeText } from '../graph.js';
 
-/** Join branches feature-wise: `[n, d1]`, `[n, d2]` become `[n, d1 + d2]`. */
+/** Every axis but the last must agree, for the layers that work on features. */
+function sameLeading(type, shapes) {
+  const lead = (s) => JSON.stringify(s.slice(0, -1));
+  for (const s of shapes) {
+    if (s.length !== shapes[0].length || lead(s) !== lead(shapes[0])) {
+      throw new Error(`${type}: tensors must agree on every axis but the last; got ${shapes.map(shapeText).join(' and ')}`);
+    }
+  }
+}
+
+/** Join branches feature-wise, on the last axis: `[n, d1]`, `[n, d2]` become `[n, d1 + d2]`. */
 export class Concat extends Layer {
   constructor(config = {}) {
     super('concat', { name: config.name });
   }
   outputShape(shapes) {
     if (shapes.length < 2) throw new Error('concat: needs at least two tensors');
-    return [shapes.reduce((a, s) => a + s[0], 0)];
+    sameLeading('concat', shapes);
+    return [...shapes[0].slice(0, -1), shapes.reduce((a, s) => a + s[s.length - 1], 0)];
   }
   compute(_p, inputs) {
-    return gradConcat(inputs, { axis: 1 });
+    return gradConcat(inputs, { axis: inputs[0].shape.length - 1 });
   }
 }
 
-/** A contiguous run of features: `slice(x, start, size)` keeps columns `[start, start + size)`. */
+/** A contiguous run of features: `slice(x, start, size)` keeps features `[start, start + size)` of the last axis. */
 export class Slice extends Layer {
   constructor(start, size, config = {}) {
     if (!Number.isInteger(start) || start < 0 || !Number.isInteger(size) || size < 1) {
@@ -25,11 +36,16 @@ export class Slice extends Layer {
   }
   outputShape([shape]) {
     const { start, size } = this.config;
-    if (start + size > shape[0]) throw new Error(`slice: [${start}, ${start + size}) exceeds ${shape[0]} features`);
-    return [size];
+    const d = shape[shape.length - 1];
+    if (start + size > d) throw new Error(`slice: [${start}, ${start + size}) exceeds ${d} features`);
+    return [...shape.slice(0, -1), size];
   }
-  compute(_p, [x], ctx) {
-    return gradSlice(x, [0, this.config.start], [ctx.n, this.config.size]);
+  compute(_p, [x]) {
+    const begin = x.shape.map(() => 0);
+    begin[begin.length - 1] = this.config.start;
+    const size = x.shape.slice();
+    size[size.length - 1] = this.config.size;
+    return gradSlice(x, begin, size);
   }
 }
 
@@ -40,7 +56,11 @@ export class Add extends Layer {
   }
   outputShape(shapes) {
     if (shapes.length < 2) throw new Error('add: needs at least two tensors');
-    for (const s of shapes) if (s[0] !== shapes[0][0]) throw new Error('add: tensors must have the same shape');
+    for (const s of shapes) {
+      if (JSON.stringify(s) !== JSON.stringify(shapes[0])) {
+        throw new Error(`add: tensors must have the same shape; got ${shapes.map(shapeText).join(' and ')}`);
+      }
+    }
     return shapes[0].slice();
   }
   compute(_p, inputs) {

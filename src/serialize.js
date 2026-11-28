@@ -8,6 +8,7 @@ import { Layer, Tensor } from './graph.js';
 import { Dense } from './layers/dense.js';
 import { Add, Concat, Lambda, Slice } from './layers/structural.js';
 import { ConcreteDropout, Dropout } from './layers/dropout.js';
+import { Recurrent } from './layers/recurrent.js';
 import { Model } from './model.js';
 import { losses } from './losses.js';
 
@@ -28,6 +29,8 @@ function buildLayer(j) {
     case 'add': return new Add(c);
     case 'dropout': return new Dropout(c.rate, c);
     case 'concreteDropout': return new ConcreteDropout(buildLayer(j.inner), c);
+    case 'gru':
+    case 'lstm': return new Recurrent(j.type, c.units, c);
     case 'lambda': {
       const fn = lambdas.get(c.fnName);
       if (!fn) throw new Error(`fromJSON: the lambda layer "${j.name}" needs its function "${c.fnName}" registered with nn.registerLambda first`);
@@ -43,7 +46,9 @@ function buildLayer(j) {
  * @param {Function} [options.loss] - required when the model was trained with a custom loss
  */
 export function fromJSON(json, options = {}) {
-  if (!json || json.format !== 'nn/1') throw new Error('fromJSON: not a serialized nn model');
+  if (!json || (json.format !== 'nn/1' && json.format !== 'nn/2')) {
+    throw new Error(json?.format?.startsWith?.('nn/') ? `fromJSON: format ${json.format} is newer than this version of nn reads` : 'fromJSON: not a serialized nn model');
+  }
   const layers = json.layers.map(buildLayer);
   const tensors = [];
   let input = null;

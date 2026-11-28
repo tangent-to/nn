@@ -23,6 +23,7 @@
     "prepare": "npm run build:browser",
     "test": "vitest",
     "test:run": "vitest run",
+    "references": "python3 tests/references/rnn_reference.py && Rscript tests/references/rnn_reference.R",
     "build:browser": "esbuild src/index.js --bundle --platform=browser --format=esm --target=es2020 --outfile=dist/index.js --sourcemap --minify --keep-names --external:@tangent.to/*",
     "jsr:publish": "deno publish --allow-dirty",
     "jsr:publish:dry-run": "deno publish --dry-run --allow-dirty",
@@ -52,7 +53,7 @@
     "node": ">=18.0.0"
   },
   "dependencies": {
-    "@tangent.to/grad": "^0.3.2",
+    "@tangent.to/grad": "^0.4.0",
     "@tangent.to/opt": "^0.2.1",
     "@tangent.to/proba": "^0.2.3"
   },

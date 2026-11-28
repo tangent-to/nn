@@ -55,8 +55,9 @@ export class ConcreteDropout extends Layer {
     // feature it is a vector over the columns, which broadcasts over rows.
     const p0 = this.config.initRate;
     const logit0 = Math.log(p0 / (1 - p0));
+    const d = shape[shape.length - 1];
     const logitP = this.config.perFeature
-      ? { data: new Float64Array(shape[0]).fill(logit0), shape: [shape[0]] }
+      ? { data: new Float64Array(d).fill(logit0), shape: [d] }
       : { data: Float64Array.of(logit0), shape: [] };
     return { ...dense, logitP };
   }

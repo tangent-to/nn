@@ -12,7 +12,7 @@
 
 let nextTensorId = 1;
 
-/** A batch of rows, `shape` features per row, not yet computed. */
+/** A batch of rows of shape `shape` each (a vector, or a sequence `[T, F]`), not yet computed. */
 export class Tensor {
   /**
    * @param {number[]} shape - feature shape, the batch axis excluded
@@ -118,8 +118,31 @@ export function layerOf(x) {
   throw new Error('expected a layer');
 }
 
-/** A root tensor with `d` features per row. */
-export function input(d) {
-  if (!Number.isInteger(d) || d < 1) throw new Error(`input: needs a positive feature count, got ${d}`);
-  return new Tensor([d]);
+/**
+ * A root tensor: `input(d)`, `d` features per row, or `input([T, F])`, a
+ * sequence of `T` steps of `F` features per row. `T` may be `null`: the
+ * sequences then have any length, and each batch is padded to its longest,
+ * with a mask the recurrent layers read so padding changes nothing.
+ * @param {number|Array<number|null>} shape
+ */
+export function input(shape) {
+  if (typeof shape === 'number') {
+    if (!Number.isInteger(shape) || shape < 1) throw new Error(`input: needs a positive feature count, got ${shape}`);
+    return new Tensor([shape]);
+  }
+  if (!Array.isArray(shape) || shape.length < 1 || shape.length > 2) {
+    throw new Error(`input: expected a feature count or [steps, features], got ${JSON.stringify(shape)}`);
+  }
+  if (shape.length === 1) return input(shape[0]);
+  const [T, F] = shape;
+  if (T !== null && !(Number.isInteger(T) && T >= 1)) {
+    throw new Error(`input: the number of steps must be a positive integer, or null for sequences of any length; got ${T}`);
+  }
+  if (!Number.isInteger(F) || F < 1) throw new Error(`input: needs a positive feature count per step, got ${F}`);
+  return new Tensor([T, F]);
+}
+
+/** A shape for messages: `[T × 3]` with `T` for a length left open. */
+export function shapeText(shape) {
+  return `[${shape.map((d) => d ?? 'T').join(' × ')}]`;
 }

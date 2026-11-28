@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Sequences.** `nn.input([steps, features])` declares a sequence per row;
+  `steps` may be `null` for sequences of any length. `fit`, `predict`,
+  `evaluate` and `checkGradients` take each row as an array of steps.
+  Sequences of unequal length are padded at the end of the batch, with a mask
+  the recurrent layers read, so a sequence predicts the same alone as inside
+  a batch.
+- **`nn.gru(units)` and `nn.lstm(units)`**, with `returnSequences` to stack
+  them. PyTorch's equations and gate order, Keras's initialization
+  (orthogonal recurrent weights, the LSTM's forget bias at 1).
+- `dense`, `slice`, `concat`, `add` and `dropout` work on sequences, on the
+  last axis: a `dense` layer applies at every step.
+- `predict(X, { batchSize })`, 128 rows at a time by default. The values do
+  not depend on it, Monte Carlo draws included.
+
+### Changed
+- Requires grad 0.4.
+- A model whose graph has a sequence, or a recurrent layer, is written as
+  `nn/2`; `fromJSON` reads `nn/1` and `nn/2`, and every other model is still
+  written as `nn/1`, which nn 0.1 reads. A format newer than the reader is
+  refused by name.
+- A model's output must be one vector per row, and says so when it is not.
+- `model.targetFeed` takes the inputs as the new `model.inputFeed` returns
+  them, `{ X, mask? }`, instead of the `X` tensor alone.
+
+### Validation
+- Ten stacks (GRU, LSTM, stacked, mixed, a dense head, equal and ragged
+  lengths, up to 12 steps) as one padded batch against PyTorch (outputs and
+  autograd gradients, each sequence run alone) and base R (outputs), in
+  float64, to 1e-12; `npm run references` regenerates the fixtures. Outputs
+  of a sequence alone and in a padded batch are bit for bit the same, and
+  the batch's gradient is the sum of each sequence's alone.
+- Models saved by nn 0.1.2 reload with the same predictions and summary.
+
 ## [0.1.2] - 2026-11-27
 
 ### Fixed

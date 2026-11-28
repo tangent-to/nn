@@ -1,0 +1,125 @@
+# Design note: nn 0.2, sequences
+
+*Recurrent layers over sequences of any length, on grad 0.4's tensors of any
+rank, with padding that changes nothing.*
+
+Status: GRU and LSTM implemented and checked against PyTorch and base R.
+Targets per step, bidirectional and stateful layers are open (section 6).
+This note settles the questions Phase 0 of
+[issue #1](https://github.com/tangent-to/nn/issues/1) listed. The note
+records the decisions as they were taken, which differ from the issue in
+three places: the input is `input([T, F])`, not `sequence(T, F)`; the mask
+comes from the rows, not from a `fit` option; and grad went to any rank, not
+rank three.
+
+## 1. A sequence is a row
+
+`nn.input([T, F])` declares a row to be `T` steps of `F` features; `T` is
+`null` for any length. `Tensor.shape` stays the shape of one row, batch axis
+excluded, so a vector row is `[d]` as before and nothing that reads `[d]`
+changes. `input(d)` keeps its meaning.
+
+A row arrives as an array of steps, each an array of `F` numbers, or one
+number when `F` is 1. This is the shape the data has in an application: an
+array of records per subject, per site, per trip. A flat `T·F` row is not
+accepted for a sequence input. It would be ambiguous for an open `T`.
+
+## 2. Padding and the mask come from the rows
+
+`model.inputFeed(X)` pads a batch at the end, to `T` when it is fixed and to
+the longest sequence otherwise, and adds `mask`, `[n, T]`, 1 for a real step,
+when some sequence is shorter. With no padding there is no mask, and the
+compiled plan has no mask nodes. grad keys plans by input names and shapes,
+so the two plans coexist.
+
+The mask is an input of the graph, a feed key like the dropout masks. It is
+not a property of the symbolic tensor. `predict` builds it from the rows,
+as `fit` does, so a caller never passes one. Serialization does not change.
+Every recurrent layer in the model reads the same mask. Stacked layers share
+`T`, so it applies to all of them.
+
+A recurrent layer steps with `h = m · h_new + (1 − m) · h_old` (and `c` for
+the LSTM). A padded step carries the state and receives no gradient through
+`h_new`. A real step is exactly `h_new`: `1 · x + 0 · y` rounds to `x`. So a
+sequence's outputs are bit for bit the same alone and inside a padded batch,
+which the tests check.
+
+Padding is at the end only, so the last real step's state is the state at
+`T`. Left padding would need a gather of each row's last real step. It buys
+nothing for a layer that carries its state through the padding.
+
+## 3. Shapes through the layers
+
+- `gru(H)` and `lstm(H)` take `[T, F]` and return `[H]`, the last state. With
+  `returnSequences`, they return `[T, H]`, every step, a padded step
+  repeating the last real one. That is the input a stacked recurrent layer
+  needs.
+- `dense`, `slice`, `concat`, `add` and `dropout` work on the last axis, so
+  on a sequence they act at every step. grad 0.4's batched `matmul`
+  (`[n, T, F] · [F, H]`) makes `dense` one product.
+- A dropout mask on a sequence is drawn per element at the batch's `T`; the
+  `null` in its declared shape is filled in when it is drawn.
+- The model's output must be one vector per row. Targets per step need a loss
+  that reads the mask, and that is section 6.
+
+`summary` prints an open length as `T`.
+
+## 4. The cells
+
+PyTorch's equations and gate order (GRU `r, z, n`, LSTM `i, f, g, o`). The
+fixtures then come from `torch.nn.GRU` and `torch.nn.LSTM` without any
+translation but transposes. Parameters per layer, `F` inputs, `H` units,
+`G` gates: `W` `[F, G·H]`, `U` `[H, G·H]`. The GRU has the two biases
+`bW` and `bU`, because its reset gate multiplies `h U_n + bU_n`, so the two
+are not interchangeable (Keras's `reset_after`). The LSTM has one `b`, since
+its two biases only appear summed.
+
+The input projection of all steps is one batched product before the loop.
+The loop does the recurrent product and the gates, about twenty nodes a
+step. The first step skips the products with the zero state.
+
+Initialization follows Keras: Glorot-uniform `W`, an orthogonal `H × H`
+block per gate in `U`, zero biases but the LSTM's forget gate, which starts
+at 1.
+
+## 5. Format
+
+`nn/2` is written only when the graph has a shape of rank above one or a
+recurrent layer, which nn 0.1 could not rebuild. Every other model is still
+written as `nn/1`, so a dense model saved by nn 0.2 loads in nn 0.1. Both
+formats are read, and a newer one is refused by name. The `nn/1` fixtures in
+`tests/fixtures/nn1-models.json` were written by nn 0.1.2. They must reload
+with the same predictions and summary.
+
+## 6. Open
+
+- **Targets per step.** A sequence output, `[T, m]` targets, and losses that
+  weight by the mask. `targetFeed` and the losses are per row today.
+- **Bidirectional layers.** Run the reversed sequence. With end padding, each
+  row has to be reversed within its own length: a `gather` with a per-row
+  index.
+- **Stateful layers and an initial state.**
+- **Memory.** A compiled plan keeps a buffer per node for the rows it was
+  given. A recurrent layer unrolls to about twenty nodes a step. `predict`
+  therefore works in chunks of 128 rows. Validation in `fit` and `evaluate`
+  still runs whole: chunking them is exact for the built-in losses, which
+  are weighted means, but not for any custom loss.
+
+## 7. Validation
+
+- `tests/references/rnn_reference.py`: ten stacks (GRU, LSTM, two stacked
+  layers of each, GRU into LSTM, a dense head, equal and ragged lengths, up to
+  twelve steps). Each sequence runs alone through PyTorch in float64, giving
+  the outputs and the gradient of `sum(weight · output)` for every parameter.
+- `tests/references/rnn_reference.R`: the same outputs from the equations
+  written in base R. PyTorch and R agree to 5e-16.
+- `tests/recurrent.test.js`: the stacks as one padded batch in nn, to 1e-12.
+  Alone against batched: outputs bit for bit, and the batch's gradient is the
+  sum of each sequence's alone. Save and reload. Training a GRU to sum a
+  sequence of any length. `checkGradients` on a masked, stacked model.
+  Five deliberate mutations of the cell (swapped gates, no mask, Keras's
+  reset-before variant, a differently rounded masked update) each fail
+  between 6 and 19 tests.
+- Speed, one core: GRU of 64 units over 100 steps of 10 features, batch 32,
+  about 8 s per thousand sequences per epoch (LSTM 11 s). Predicting a
+  thousand sequences takes about 5 s.

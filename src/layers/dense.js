@@ -18,7 +18,8 @@ export const activations = {
 };
 
 /**
- * A fully connected layer: `activation(X · W + b)`.
+ * A fully connected layer: `activation(X · W + b)`, on the last axis. On a
+ * sequence `[T, F]` the same weights apply at every step, giving `[T, units]`.
  *
  * Glorot-uniform weights by default, He-uniform when the activation is relu
  * (where Glorot halves the signal at every layer), zero biases.
@@ -34,12 +35,11 @@ export class Dense extends Layer {
   }
 
   outputShape([shape]) {
-    if (shape.length !== 1) throw new Error('dense: expects a vector of features per row');
-    return [this.config.units];
+    return [...shape.slice(0, -1), this.config.units];
   }
 
   build([shape], rng) {
-    const [dIn] = shape;
+    const dIn = shape[shape.length - 1];
     const dOut = this.config.units;
     const limit = this.config.init === 'he' ? Math.sqrt(6 / dIn) : Math.sqrt(6 / (dIn + dOut));
     const W = new Float64Array(dIn * dOut);
