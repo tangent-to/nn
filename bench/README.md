@@ -44,26 +44,30 @@ fingerprint only says they did not move.
 ## Results, November 2026
 
 Intel Core i7-8557U (4 cores, a laptop), Node 26, one thread. Median of three
-runs. `baseline.json` holds them with grad 0.4.0 as installed.
+runs. `baseline.json` holds them with grad 0.4.0 as installed. The last
+column is the change with grad 0.4.1's kernels and buffer sharing and nn's
+prediction chunks (`npm run bench -- --local`, before release):
 
-| workload | train ms/1000 | predict ms/1000 | latency | peak MB | grad 0.4.1 (blocked kernels): train, predict |
+| workload | train ms/1000 | predict ms/1000 | latency | peak MB | after: train, predict, peak |
 |---|---|---|---|---|---|
 | tabular-regression | 2.4 | 1.5 | 4 µs | 58 | within noise |
-| tabular-deep | 21.5 | 8.3 | 14 µs | 67 | −14%, −8% |
-| tabular-lbfgs | 7.5 / 10 it | 2.3 | 5 µs | 57 | −27%, −6% |
-| classification | 4.4 | 2.8 | 6 µs | 63 | −12%, −16% |
-| gru | 8097 | 2995 | 3.2 ms | 584 | −24%, −36% |
-| gru-ragged | 7392 | 2984 | 1.6 ms | 638 | −29%, −33% |
-| lstm | 10613 | 3902 | 4.1 ms | 572 | −36%, −37% |
-| bigru-per-step | 2416 | 1048 | 0.45 ms | 506 | −23%, −27% |
-| transformer | 1365 | 605 | 0.57 ms | 204 | −15%, −12% |
+| tabular-deep | 21.5 | 8.3 | 14 µs | 67 | −14%, −18%, same |
+| tabular-lbfgs | 7.5 / 10 it | 2.3 | 5 µs | 57 | −30%, noise, same |
+| classification | 4.4 | 2.8 | 6 µs | 63 | −9%, −13%, same |
+| gru | 8097 | 2995 | 3.2 ms | 584 | −38%, −36%, −47% |
+| gru-ragged | 7392 | 2984 | 1.6 ms | 638 | −34%, −32%, −48% |
+| lstm | 10613 | 3902 | 4.1 ms | 572 | −40%, −35%, −46% |
+| bigru-per-step | 2416 | 1048 | 0.45 ms | 506 | −29%, −19%, −45% |
+| transformer | 1365 | 605 | 0.57 ms | 204 | −27%, −24%, −18% |
 
-The fingerprints are identical with the blocked kernels, as the grad test
-of the kernels says they must be.
+Every fingerprint is identical after the changes, as grad's tests of the
+kernels and of the plans say it must be. The tabular memory figures are
+from grad's bundle: loaded from its sources (`--local`), the process
+itself takes about 8 MB more.
 
 The tabular models are fast: ds's default MLP trains 100 epochs on 10 000
 rows in about 2.5 s. The sequence models carry the cost: a GRU of 64 units
-over 100 steps takes about 6 s per epoch per thousand sequences.
+over 100 steps takes about 5 s per epoch per thousand sequences.
 
 ## Where the time goes
 
@@ -87,33 +91,31 @@ gathering the batch.
 
 ## Memory
 
-- **Training a sequence model keeps every step.** A GRU of 64 units at
-  batch 32 holds about 2.2 MB per step: 166 MB at 50 steps, 498 MB at 200,
-  949 MB at 400, so about 2.3 GB at 1000. Backpropagation through time has
-  to keep each step's activations, but grad's plan keeps a buffer for the
-  value and the gradient of every node: about 140 vectors of 64 per step
-  and row, where the GRU needs a handful. That, not speed, is what limits
-  the sequence lengths nn can train on.
-- **Prediction memory follows the chunk.** `predict` runs 128 rows at a
-  time. For the GRU, chunks of 8, 32, 128 and 256 all predict at
-  3.0–3.1 ms per sequence, but peak memory goes from 117 to 204, 350 and
-  620 MB. The tabular models and the transformer are equally flat in speed.
+A batch-32 GRU training plan over 100 steps, as grad 0.4.0 built it: 62 MB
+of node values, 62 MB of gradients, and 129 MB of buffers the ops' backward
+passes used only for an instant.
+
+- **Training a sequence model keeps every step.** With grad 0.4.0 a GRU of
+  64 units at batch 32 held about 2.2 MB per step: 166 MB at 50 steps,
+  498 MB at 200, 949 MB at 400. grad 0.4.1 takes the backward buffers from
+  a pool and shares gradient buffers between nodes that are never live
+  together: about 1 MB per step, 161 MB at 100 steps and 454 MB at 400.
+  The rest is the node values, which the backward pass reads.
+- **Prediction memory follows the chunk**, not the speed. For the GRU,
+  chunks of 8, 32, 128 and 256 sequences all predict at 3.0–3.1 ms per
+  sequence, while peak memory grew from 117 to 620 MB. `predict` now caps a
+  chunk at 4096 steps (40 sequences of 100) and still takes 128 rows of a
+  table: the GRU predicts in 194 MB instead of 349, at the same speed.
 
 ## What to do next, in order
 
-1. **Blocked matrix kernels.** Done in grad 0.4.1: a GRU or LSTM trains a
-   quarter to a third faster, and the bits do not change. The batched
-   kernels (attention) are not blocked yet. They are the transformer's
-   largest share.
-2. **Buffer reuse in grad's plans.** Free a node's value once the last node
-   that reads it has run, and gradients likewise. Forward-only plans
-   (prediction) then need memory for a few steps instead of all of them.
-   Training keeps what the backward pass reads. The arithmetic does not
-   change, so the fingerprints must not either. This addresses the memory
-   limit above.
-3. **Prediction chunk by elements, not rows**: rows × steps per chunk
-   bounded, so a long sequence does not take 128 rows' worth of memory. It
-   is a small change in nn. It is moot if item 2 lands.
+1. ~~Blocked matrix kernels~~, unbatched and batched: done in grad 0.4.1.
+2. ~~Shared backward and gradient buffers in grad's plans~~: done in
+   grad 0.4.1. Still open: freeing node values once nothing reads them.
+   That needs every op to read its operands' storage when it runs rather
+   than at construction. It would make prediction memory independent of the
+   number of steps.
+3. ~~Prediction chunk by steps~~: done in nn 0.2.
 4. **Workers.** Data-parallel training (a batch split across workers, the
    gradients summed) is the largest speed lever left, up to the number of
    cores. Summing per-worker gradients changes the order of the sums. The
@@ -128,7 +130,7 @@ gathering the batch.
    build step grad does not have today.
 6. **Iterable batches** (data that does not fit in memory). The data is
    not the memory problem: 1000 sequences of 100 × 10 are 8 MB. The plans
-   are (item 2).
+   are.
 
 No browser harness yet. The same workloads can run in a page once
 responsiveness during `fit` needs measuring. `fit` already yields every

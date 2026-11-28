@@ -19,8 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (orthogonal recurrent weights, the LSTM's forget bias at 1).
 - `dense`, `slice`, `concat`, `add` and `dropout` work on sequences, on the
   last axis: a `dense` layer applies at every step.
-- `predict(X, { batchSize })`, 128 rows at a time by default. The values do
-  not depend on it, Monte Carlo draws included.
+- `predict(X, { batchSize })`, 128 rows at a time by default, fewer for
+  sequences so that a chunk holds at most 4096 steps (40 sequences of 100).
+  The values do not depend on it, Monte Carlo draws included.
 - **`nn.sequential([nn.input(shape), ...layers], options)`**: the functional
   model of a plain stack, with the same summary and the same saved form.
   `nn.flatten()` turns a sequence of fixed length into a vector.

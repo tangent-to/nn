@@ -88,6 +88,14 @@ function resolveLoss(loss) {
 /** Layer types nn 0.1 rebuilds; a model with any other is written as nn/2. */
 const NN1_TYPES = new Set(['dense', 'concat', 'slice', 'add', 'lambda', 'dropout', 'concreteDropout']);
 
+/** Rows per prediction chunk: 128, or fewer so a chunk holds at most 4096 steps. */
+const CHUNK_ROWS = 128;
+const CHUNK_STEPS = 4096;
+function chunkRows(inputs) {
+  const steps = inputs.X.shape.length > 2 ? inputs.X.shape[1] : 1;
+  return Math.max(1, Math.min(CHUNK_ROWS, Math.floor(CHUNK_STEPS / steps)));
+}
+
 export class Model {
   /**
    * @param {Tensor} input - the root tensor, from `nn.input`
@@ -466,15 +474,19 @@ export class Model {
    * `predict(X, { returnStd: true })` on a Gaussian head returns
    * `{ mean, std }` from the noise column alone.
    *
-   * Rows go through in chunks of `batchSize`: the compiled pass keeps a buffer
-   * per node for the rows it was given, which for a recurrent layer unrolled
-   * over many steps is large. Rows are independent, so the chunking changes
-   * no value.
+   * Rows go through in chunks of `batchSize`: the compiled pass keeps a value
+   * per node for the rows it was given, which for a layer unrolled over many
+   * steps is large. By default a chunk holds 128 rows, or fewer for sequences,
+   * so that it holds at most 4096 steps: 40 sequences of 100 steps. Speed does
+   * not depend on it. Rows are independent, so the chunking changes no value.
    */
-  predict(X, { samples, seed, returnStd = false, batchSize = 128 } = {}) {
-    if (!(Number.isInteger(batchSize) && batchSize >= 1)) throw new Error(`predict: batchSize must be a positive integer, got ${batchSize}`);
+  predict(X, { samples, seed, returnStd = false, batchSize } = {}) {
+    if (batchSize !== undefined && !(Number.isInteger(batchSize) && batchSize >= 1)) {
+      throw new Error(`predict: batchSize must be a positive integer, got ${batchSize}`);
+    }
     const inputs = this.inputFeed(X, 'predict');
     const n = inputs.X.shape[0];
+    if (batchSize === undefined) batchSize = chunkRows(inputs);
     // With targets per step every step is an output row; they are grouped back
     // per sequence, each trimmed to its real steps, at the end.
     const steps = this.sequenceOutput ? inputs.X.shape[1] : 1;

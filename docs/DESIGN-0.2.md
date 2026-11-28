@@ -94,11 +94,13 @@ with the same predictions and summary.
 ## 6. Open
 
 - **Stateful layers and an initial state.**
-- **Memory.** A compiled plan keeps a buffer per node for the rows it was
-  given. A recurrent layer unrolls to about twenty nodes a step. `predict`
-  therefore works in chunks of 128 rows. Validation in `fit` and `evaluate`
-  still runs whole: chunking them is exact for the built-in losses, which
-  are weighted means, but not for any custom loss.
+- **Memory.** A compiled plan keeps a value per node for the rows it was
+  given, and a recurrent layer unrolls to about twenty nodes a step (grad
+  0.4.1 shares the gradient and backward buffers, which halved a training
+  plan). `predict` therefore works in chunks of 128 rows, or fewer so that a
+  chunk holds at most 4096 steps. Validation in `fit` and `evaluate` still
+  runs whole: chunking them is exact for the built-in losses, which are
+  weighted means, but not for any custom loss.
 
 ## 6b. Done since: targets per step, bidirectional layers
 
