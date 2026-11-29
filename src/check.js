@@ -7,14 +7,20 @@
 import { drawStochastic } from './fit.js';
 
 /**
+ * Check a model's training gradient against central finite differences of
+ * its objective, on a few coordinates of every parameter tensor: for a
+ * custom loss or layer. The dropout masks are drawn once and held fixed.
  * @param {import('./model.js').Model} model
- * @param {number[][]} X
- * @param {number[]|number[][]} y
+ * @param {number[]|number[][]|number[][][]} X - as for `fit`
+ * @param {number[]|number[][]|number[][][]} y
  * @param {Object} [options]
- * @param {number} [options.h=1e-6]
+ * @param {number} [options.h=1e-6] - the finite-difference step
  * @param {number} [options.perTensor=3] - coordinates checked in each parameter tensor
  * @param {number} [options.seed=1] - for the masks, held fixed across the differences
  * @returns {{ maxRelativeError: number, worst: { key: string, index: number, analytic: number, numeric: number } | null }}
+ *   the largest `|analytic − numeric| / (1 + |numeric|)`, and where it was
+ * @example
+ * nn.checkGradients(model, X.slice(0, 8), y.slice(0, 8)).maxRelativeError;  // tiny, such as 1e-12
  */
 export function checkGradients(model, X, y, { h = 1e-6, perTensor = 3, seed = 1 } = {}) {
   const yRows = Array.isArray(y[0]) ? y : y.map((v) => [v]);

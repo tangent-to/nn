@@ -147,9 +147,57 @@ export class Pool1d extends Layer {
   }
 }
 
-/** `nn.conv1d(filters, kernelSize, { stride, padding, dilation, activation, useBias, init })`. @see Conv1d */
+/**
+ * A 1D convolution over the steps of a sequence `[T, F]`, PyTorch's `Conv1d`
+ * (a cross-correlation), giving `[T', filters]`. `padding: 'valid'` pads
+ * nothing, `T' = ⌊(T − dilation·(kernelSize − 1) − 1) / stride⌋ + 1`;
+ * `'same'` pads zeros, the smaller half on the left (PyTorch's split), so
+ * `T' = T`, and needs `stride` 1. Sequences of unequal length (padded and
+ * masked) take `'same'` only.
+ *
+ * Weights `W` `[kernelSize, F, filters]`, Keras's layout (PyTorch's `weight`
+ * is `W.permute(2, 1, 0)`), and bias `b` `[filters]`. Glorot uniform on fans
+ * `kernelSize·F` and `kernelSize·filters` (He uniform with relu), zero biases.
+ * A spectrum of 200 values per row is the sequence `nn.input([200, 1])`.
+ * @param {number} filters - output features per step
+ * @param {number} kernelSize - steps per window
+ * @param {Object} [config]
+ * @param {number} [config.stride=1]
+ * @param {'valid'|'same'} [config.padding='valid']
+ * @param {number} [config.dilation=1] - steps between a window's taps
+ * @param {'linear'|'relu'|'tanh'|'sigmoid'|'softplus'|'elu'|'gelu'|'softmax'|((z: import('@tangent.to/grad').Var) => import('@tangent.to/grad').Var)} [config.activation='linear'] -
+ *   a name, or a function of the Var (not saved by `toJSON`, as for `dense`)
+ * @param {boolean} [config.useBias=true]
+ * @param {'glorot'|'he'} [config.init] - `'he'` with relu, `'glorot'` otherwise
+ * @param {string} [config.name]
+ * @returns {import('../graph.js').LayerFn}
+ * @example
+ * const x = nn.input([200, 1]);
+ * const h = nn.conv1d(8, 7, { activation: 'relu' })(x);   // [194, 8]
+ * const out = nn.dense(1)(nn.globalPool()(nn.maxPool1d(2)(h)));
+ */
 export const conv1d = (filters, kernelSize, config) => callable(new Conv1d(filters, kernelSize, config));
-/** `nn.maxPool1d(size, { stride })`. @see Pool1d */
+/**
+ * Max pooling over the steps of a sequence `[T, F]`, PyTorch's `MaxPool1d`
+ * without padding: the maximum of windows of `size` steps every `stride`,
+ * each feature on its own, giving `[⌊(T − size) / stride⌋ + 1, F]`. Needs
+ * every sequence at a fixed length.
+ * @param {number} size - steps per window
+ * @param {Object} [config]
+ * @param {number} [config.stride=size]
+ * @param {string} [config.name]
+ * @returns {import('../graph.js').LayerFn}
+ */
 export const maxPool1d = (size, config) => callable(new Pool1d('max', size, config));
-/** `nn.avgPool1d(size, { stride })`. @see Pool1d */
+/**
+ * Average pooling over the steps of a sequence `[T, F]`, PyTorch's
+ * `AvgPool1d` without padding: the mean of windows of `size` steps every
+ * `stride`, each feature on its own, giving `[⌊(T − size) / stride⌋ + 1, F]`.
+ * Needs every sequence at a fixed length.
+ * @param {number} size - steps per window
+ * @param {Object} [config]
+ * @param {number} [config.stride=size]
+ * @param {string} [config.name]
+ * @returns {import('../graph.js').LayerFn}
+ */
 export const avgPool1d = (size, config) => callable(new Pool1d('avg', size, config));

@@ -144,9 +144,35 @@ export class Recurrent extends Layer {
   }
 }
 
-/** A GRU layer: `nn.gru(units, { returnSequences })`. @see Recurrent */
+/**
+ * A GRU layer over a sequence `[T, F]`: the last state `[units]`, or with
+ * `returnSequences` every step's, `[T, units]`. PyTorch's equations and gate
+ * order (r, z, n) from a zero state, Keras's initialization. Padded steps are
+ * skipped, so a sequence ends where it would alone.
+ * @param {number} units - the state's size
+ * @param {Object} [config]
+ * @param {boolean} [config.returnSequences=false] - every step's state, to
+ *   stack another recurrent layer or predict per step
+ * @param {string} [config.name]
+ * @returns {import('../graph.js').LayerFn}
+ * @example
+ * const x = nn.input([null, 3]);
+ * const h = nn.gru(32, { returnSequences: true })(x);   // [T, 32]
+ * const out = nn.dense(1)(nn.gru(16)(h));                // [1]
+ */
 export const gru = (units, config) => callable(new Recurrent('gru', units, config));
-/** An LSTM layer: `nn.lstm(units, { returnSequences })`. @see Recurrent */
+/**
+ * An LSTM layer over a sequence `[T, F]`: the last state `h` `[units]`, or
+ * with `returnSequences` every step's, `[T, units]`. PyTorch's equations and
+ * gate order (i, f, g, o) from a zero state, Keras's initialization
+ * (forget-gate bias 1). Padded steps are skipped, so a sequence ends where it
+ * would alone.
+ * @param {number} units - the state's size
+ * @param {Object} [config]
+ * @param {boolean} [config.returnSequences=false]
+ * @param {string} [config.name]
+ * @returns {import('../graph.js').LayerFn}
+ */
 export const lstm = (units, config) => callable(new Recurrent('lstm', units, config));
 
 /**
@@ -199,5 +225,18 @@ function reverse(v, ctx) {
   return gather(reshape(v, [n * T, d]), add(steps, offsets));
 }
 
-/** `nn.bidirectional(nn.gru(units, { returnSequences }))`. @see Bidirectional */
+/**
+ * Both directions of a recurrent layer, `nn.bidirectional(nn.gru(units))`:
+ * `[2·units]`, or with the wrapped layer's `returnSequences` `[T, 2·units]`.
+ * PyTorch's bidirectional layer: a copy of the layer reads each sequence
+ * forward, another, with its own weights, reads it backward (within its own
+ * length, so padding stays at the end), and their outputs are joined, the
+ * forward state at the last step beside the backward one at the first, or
+ * every step's in time order.
+ * @param {import('../graph.js').LayerFn|import('../graph.js').Layer} wrapped - `nn.gru(units, config)` or `nn.lstm(units, config)`
+ * @param {{ name?: string }} [config]
+ * @returns {import('../graph.js').LayerFn}
+ * @example
+ * const h = nn.bidirectional(nn.lstm(16))(x);   // [32]
+ */
 export const bidirectional = (wrapped, config) => callable(new Bidirectional(wrapped, config));

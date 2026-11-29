@@ -15,7 +15,15 @@
  * model.predict(Xnew);
  */
 
-export const version = '0.1.2';
+/**
+ * The type of a layer as nn's factories return it (a type, not a value): call
+ * it on a tensor, `nn.dense(8)(x)`, to apply it; `.layer` is the `Layer`
+ * instance. One layer applied twice shares its weights.
+ * @typedef {((...inputs: Tensor[]) => Tensor) & { layer: Layer }} LayerFn
+ */
+
+export { version } from './version.js';
+export { help } from './help.js';
 /** The grad nn computes with: custom layers and losses use these Vars and ops. */
 export * as grad from '@tangent.to/grad';
 export { Tensor, Layer, input } from './graph.js';
@@ -56,9 +64,11 @@ import * as losses from './losses.js';
 import { registerLoss } from './losses.js';
 import * as callbacks from './callbacks.js';
 import * as grad from '@tangent.to/grad';
+import { version } from './version.js';
+import { help } from './help.js';
 
 export default {
-  version, Tensor, Layer, input, dense, activations, concat, slice, add, lambda, flatten, dropout, concreteDropout, gru, lstm, bidirectional, layerNorm, embedding,
+  help, version, Tensor, Layer, input, dense, activations, concat, slice, add, lambda, flatten, dropout, concreteDropout, gru, lstm, bidirectional, layerNorm, embedding,
   multiHeadAttention, transformerEncoder, positionalEncoding, globalPool, conv1d, maxPool1d, avgPool1d, fourierFeatures,
   Model, model, sequential, fromJSON, registerLambda, registerLayer, registerLoss, ensemble, fitMany, checkGradients, losses, callbacks, grad,
 };

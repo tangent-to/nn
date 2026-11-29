@@ -215,12 +215,21 @@ async function loadSetup(urls) {
 }
 
 /**
- * The worker's side of fitMany. It says `{ ready }`, takes `{ setup }` and
- * says `{ loaded }` (or `{ failed }`), then answers each `{ id, job }` with
- * `{ id, result }` or `{ id, error }`, asking the calling thread with
- * `{ id, ask, seq }` and taking `{ id, seq, reply }` and `{ abort: id }`.
- * nn's worker.js calls it; so does a module an application starts with
- * fitMany's `createWorker`, after importing its own code.
+ * Serve nn's worker jobs (`fitMany`, `fit` with `workers`) in a worker of
+ * your own: call it in the module `createWorker` starts, after registering
+ * your custom code. nn's worker.js calls it too.
+ *
+ * The protocol: it says `{ ready }`, takes `{ setup }` and says `{ loaded }`
+ * (or `{ failed }`), then answers each `{ id, job }` with `{ id, result }` or
+ * `{ id, error }`, asking the calling thread with `{ id, ask, seq }` and
+ * taking `{ id, seq, reply }` and `{ abort: id }`.
+ * @returns {Promise<void>}
+ * @example
+ * // fit-worker.js, started by createWorker
+ * import nn, { serveWorker } from '@tangent.to/nn';
+ * import register from './layers.js';
+ * register({ nn, grad: nn.grad });
+ * serveWorker();
  */
 export async function serveWorker() {
   globalThis[IN_FIT_WORKER] = true;
@@ -444,7 +453,8 @@ export function chains(jobs) {
  * `serveWorker()`: the way for an application whose bundler builds that
  * module, with everything it imports.
  *
- * @param {{ model: import('./model.js').Model, X: Array, y: Array, options?: Object }[]} jobs
+ * @param {{ model: import('./model.js').Model, X: Array<any>, y: Array<any>, options?: Parameters<import('./model.js').Model['fit']>[2] }[]} jobs -
+ *   each a model, its data and its `fit` options
  * @param {Object} [config]
  * @param {number|'auto'} [config.workers=1] - how many workers; 'auto' is the cores but one.
  *   With 1, or where no worker can start, the fits run here, one after
@@ -456,9 +466,12 @@ export function chains(jobs) {
  *   Worker, or a worker_threads Worker in Node) whose module calls nn's `serveWorker()`
  * @param {string|URL} [config.workerModule] - the module a worker imports, which must export
  *   `serveWorker`; nn's own URL by default
- * @returns {Promise<Object[]>} the histories, in the jobs' order; the array's
- *   `workers` property is the number of workers that ran (0 when every fit
- *   ran in this thread)
+ * @returns {Promise<Array<Awaited<ReturnType<import('./model.js').Model['fit']>>> & { workers: number }>}
+ *   the histories, in the jobs' order; the array's `workers` property is the
+ *   number of workers that ran (0 when every fit ran in this thread)
+ * @example
+ * const jobs = folds.map((f) => ({ model: template.clone(), X: f.X, y: f.y, options: { epochs: 50 } }));
+ * const histories = await nn.fitMany(jobs, { workers: 'auto' });
  */
 export async function fitMany(jobs, { workers = 1, setup = [], workerModule, createWorker } = {}) {
   if (!Array.isArray(jobs)) throw new Error('fitMany: jobs must be an array of { model, X, y, options }');

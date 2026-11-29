@@ -57,12 +57,7 @@ function attend(p, x, heads, mask) {
 const under = (params, prefix) => Object.fromEntries(Object.entries(params)
   .filter(([k]) => k.startsWith(`${prefix}/`)).map(([k, v]) => [k.slice(prefix.length + 1), v]));
 
-/**
- * Multi-head self-attention over a sequence `[T, d]`, returning `[T, d]`:
- * every step a mix of every real step, weighted by learned similarity.
- * `heads` must divide `d`. Parameters: `Wq`, `Wk`, `Wv`, `Wo` `[d, d]`, Glorot
- * uniform, and their biases, zero.
- */
+/** The layer {@link multiHeadAttention} makes. */
 export class MultiHeadAttention extends Layer {
   constructor(heads, config = {}) {
     if (!Number.isInteger(heads) || heads < 1) throw new Error(`multiHeadAttention: needs a positive number of heads, got ${heads}`);
@@ -81,16 +76,7 @@ export class MultiHeadAttention extends Layer {
   }
 }
 
-/**
- * A transformer encoder block, PyTorch's `TransformerEncoderLayer`:
- * self-attention and a two-layer feed-forward network, each with a residual
- * connection and layer normalization, after it (`normFirst: false`, the
- * original) or before it (`normFirst: true`, steadier to train deep).
- * `ffDim` is the feed-forward width, `activation` one of nn's activations
- * (`gelu` is PyTorch's `approximate='tanh'`), and `dropout` the rate at
- * PyTorch's three places (after the attention, inside and after the
- * feed-forward), drawn per step by the training loop.
- */
+/** The layer {@link transformerEncoder} makes. */
 export class TransformerEncoder extends Layer {
   constructor(config = {}) {
     const { heads, ffDim, activation = 'relu', normFirst = false, dropout = 0, epsilon = 1e-5, name } = config;
@@ -148,11 +134,7 @@ export class TransformerEncoder extends Layer {
   }
 }
 
-/**
- * Sinusoidal positional encoding (Vaswani et al., 2017), added to a sequence
- * `[T, d]`: `sin(t / 10000^(2i/d))` on even features, `cos` on odd ones.
- * Attention is blind to order without it. No parameters; any length.
- */
+/** The layer {@link positionalEncoding} makes. */
 export class PositionalEncoding extends Layer {
   constructor(config = {}) {
     super('positionalEncoding', { name: config.name });
@@ -173,11 +155,7 @@ export class PositionalEncoding extends Layer {
   }
 }
 
-/**
- * A sequence `[T, d]` to one vector `[d]`: the mean, or the maximum, over the
- * real steps of each row, padding left out. What turns an encoder's
- * per-step output into one prediction per sequence.
- */
+/** The layer {@link globalPool} makes. */
 export class GlobalPool extends Layer {
   constructor(config = {}) {
     const { mode = 'mean', name } = config;
@@ -200,7 +178,61 @@ export class GlobalPool extends Layer {
   }
 }
 
+/**
+ * Multi-head self-attention over a sequence `[T, d]`, returning `[T, d]`.
+ * Every step is a mix of every real step, weighted by learned similarity:
+ * PyTorch's `MultiheadAttention` with query, key and value all `x`. Padded
+ * steps get no weight. `heads` must divide `d`. Parameters: `Wq`, `Wk`, `Wv`,
+ * `Wo` `[d, d]`, Glorot uniform, and their biases, zero.
+ * @param {number} heads
+ * @param {{ name?: string }} [config]
+ * @returns {import('../graph.js').LayerFn}
+ */
 export const multiHeadAttention = (heads, config) => callable(new MultiHeadAttention(heads, config));
+/**
+ * A transformer encoder block over a sequence `[T, d]`, returning `[T, d]`.
+ * PyTorch's `TransformerEncoderLayer`: self-attention and a two-layer
+ * feed-forward network, each with a residual connection and layer
+ * normalization, after it (`normFirst: false`, the original) or before it
+ * (`normFirst: true`, steadier to train deep). `heads` must divide `d`;
+ * padded steps are masked.
+ * @param {Object} config
+ * @param {number} config.heads - attention heads
+ * @param {number} config.ffDim - the feed-forward width
+ * @param {'linear'|'relu'|'tanh'|'sigmoid'|'softplus'|'elu'|'gelu'|'softmax'} [config.activation='relu'] -
+ *   of the feed-forward network (`gelu` is PyTorch's `approximate='tanh'`)
+ * @param {boolean} [config.normFirst=false]
+ * @param {number} [config.dropout=0] - the rate at PyTorch's three places
+ *   (after the attention, inside and after the feed-forward), in training
+ * @param {number} [config.epsilon=1e-5] - of the layer normalizations
+ * @param {string} [config.name]
+ * @returns {import('../graph.js').LayerFn}
+ * @example
+ * const model = nn.sequential([
+ *   nn.input([null, 8]),
+ *   nn.positionalEncoding(),
+ *   nn.transformerEncoder({ heads: 2, ffDim: 32, normFirst: true }),
+ *   nn.globalPool(),
+ *   nn.dense(1),
+ * ]);
+ */
 export const transformerEncoder = (config) => callable(new TransformerEncoder(config));
+/**
+ * Sinusoidal positional encoding (Vaswani et al., 2017), added to a sequence
+ * `[T, d]`: `sin(t / 10000^(2i/d))` on even features, `cos` on odd ones.
+ * Attention is blind to order without it. No parameters; any length; shape
+ * unchanged.
+ * @param {{ name?: string }} [config]
+ * @returns {import('../graph.js').LayerFn}
+ */
 export const positionalEncoding = (config) => callable(new PositionalEncoding(config));
+/**
+ * A sequence `[T, d]` to one vector `[d]`: the mean, or the maximum, over the
+ * real steps of each row, padding left out. What turns an encoder's
+ * per-step output into one prediction per sequence.
+ * @param {Object} [config]
+ * @param {'mean'|'max'} [config.mode='mean']
+ * @param {string} [config.name]
+ * @returns {import('../graph.js').LayerFn}
+ */
 export const globalPool = (config) => callable(new GlobalPool(config));

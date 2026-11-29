@@ -71,13 +71,7 @@ export class Add extends Layer {
 /** The names functions were registered under with `registerLambda`. @private */
 export const LAMBDA_NAMES = new WeakMap();
 
-/**
- * The escape hatch: a function of the input Var, written in grad ops. It has
- * no parameters, and it reloads only where a function of its name is
- * registered with `registerLambda`, which `fromJSON` says plainly. The name
- * saved is the one the function was registered under, else its own `name`
- * (which a minifier may change): register it before building the model.
- */
+/** The layer {@link lambda} makes. */
 export class Lambda extends Layer {
   constructor(fn, config = {}) {
     if (typeof fn !== 'function') throw new Error('lambda: expected a function of the input Var');
@@ -113,8 +107,59 @@ export class Flatten extends Layer {
   }
 }
 
+/**
+ * Join tensors feature-wise, on the last axis: `[d1]` and `[d2]` become
+ * `[d1 + d2]` (`[T, d1]` and `[T, d2]` become `[T, d1 + d2]`). Takes the
+ * tensors and returns the joined one, so it belongs in the functional API.
+ * @param {import('../graph.js').Tensor[]} tensors - at least two, agreeing on every axis but the last
+ * @param {{ name?: string }} [config]
+ * @returns {import('../graph.js').Tensor}
+ * @example
+ * const h = nn.concat([nn.dense(8)(x), nn.dense(4)(x)]);  // [12]
+ */
 export const concat = (tensors, config) => callable(new Concat(config))(...tensors);
+/**
+ * Features `[start, start + size)` of a tensor's last axis, as a tensor of
+ * `size` features: a column or a block of columns out of the input.
+ * @param {import('../graph.js').Tensor} tensor
+ * @param {number} start - the first feature, from 0
+ * @param {number} size - how many features
+ * @param {{ name?: string }} [config]
+ * @returns {import('../graph.js').Tensor}
+ */
 export const slice = (tensor, start, size, config) => callable(new Slice(start, size, config))(tensor);
+/**
+ * Elementwise sum of tensors of one shape, a residual connection:
+ * `nn.add([x, h])`. Takes the tensors and returns their sum.
+ * @param {import('../graph.js').Tensor[]} tensors - at least two, of one shape
+ * @param {{ name?: string }} [config]
+ * @returns {import('../graph.js').Tensor}
+ */
 export const add = (tensors, config) => callable(new Add(config))(...tensors);
+/**
+ * A layer from a function of the input Var, written in grad ops (`nn.grad`):
+ * the escape hatch. It has no parameters. It reloads only where a function
+ * of its name is registered with `registerLambda`, which `fromJSON` says
+ * plainly. The name saved is the one the function was registered under,
+ * else its own `name` (which a minifier may change): register it before
+ * building the model.
+ * @param {(x: import('@tangent.to/grad').Var, ctx: Object) => import('@tangent.to/grad').Var} fn -
+ *   `x` is the batch, `[n, ...shape]`; `ctx` is as for `Layer.compute`
+ * @param {Object} [config]
+ * @param {Array<number|null>} [config.outputShape] - the output's feature
+ *   shape, when it is not the input's
+ * @param {string} [config.name]
+ * @returns {import('../graph.js').LayerFn}
+ * @example
+ * const double = (v) => nn.grad.mul(v, 2);
+ * nn.registerLambda('double', double);
+ * const h = nn.lambda(double)(x);
+ */
 export const lambda = (fn, config) => callable(new Lambda(fn, config));
+/**
+ * Flatten a row to a vector: `[T, F]` becomes `[T·F]`, the steps one after
+ * the other. Needs a fixed number of steps; a vector row passes unchanged.
+ * @param {{ name?: string }} [config]
+ * @returns {import('../graph.js').LayerFn}
+ */
 export const flatten = (config) => callable(new Flatten(config));

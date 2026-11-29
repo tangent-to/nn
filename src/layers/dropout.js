@@ -1,11 +1,7 @@
 import { add, div, log, matmul, mul, sigmoid, sub, sum, square } from '@tangent.to/grad';
 import { Layer, callable, layerOf } from '../graph.js';
 
-/**
- * Dropout: in training, multiply by a mask the loop drew, `Bernoulli(1 - p) /
- * (1 - p)` so the expectation is kept; at `predict` the identity; at
- * `predict({ samples })` the loop draws again.
- */
+/** The layer {@link dropout} makes. */
 export class Dropout extends Layer {
   constructor(rate, config = {}) {
     if (!(rate >= 0 && rate < 1)) throw new Error(`dropout: rate must be in [0, 1), got ${rate}`);
@@ -96,5 +92,35 @@ export class ConcreteDropout extends Layer {
   }
 }
 
+/**
+ * Dropout: in training, each value is zeroed with probability `rate` and the
+ * others scaled by `1 / (1 - rate)`, so the expectation is kept. `predict(X)`
+ * leaves it off; `predict(X, { samples })` draws masks again, for Monte Carlo
+ * dropout. Any shape, unchanged.
+ * @param {number} rate - in `[0, 1)`
+ * @param {{ name?: string }} [config]
+ * @returns {import('../graph.js').LayerFn}
+ * @example
+ * const h = nn.dropout(0.1)(nn.dense(32, { activation: 'relu' })(x));
+ */
 export const dropout = (rate, config) => callable(new Dropout(rate, config));
+/**
+ * Concrete dropout (Gal, Hron and Kendall, 2017): dropout on the input of a
+ * dense layer, with the rate learned in training. It wraps the dense layer,
+ * whose weights its regularizer reads, and outputs what that layer does;
+ * `summary()` shows the learned rate. As with `dropout`, `predict(X, {
+ * samples })` draws masks. The regularizer scales with `1 / (τN)`, `N` the
+ * training rows and `τ` fit's `precision`.
+ * @param {import('../graph.js').LayerFn|import('../graph.js').Layer} wrapped - a dense layer, `nn.dense(units, config)`
+ * @param {Object} [config]
+ * @param {number} [config.temperature=0.1] - of the relaxed Bernoulli mask
+ * @param {number} [config.initRate=0.1] - the rate training starts from
+ * @param {boolean} [config.perFeature=false] - one rate per input feature, rather than one
+ * @param {number} [config.priorLengthScale=1e-2] - the prior length scale `l`
+ *   in the weight regularizer `l² ||W||² / (τN (1 − p))`
+ * @param {string} [config.name]
+ * @returns {import('../graph.js').LayerFn}
+ * @example
+ * const h = nn.concreteDropout(nn.dense(32, { activation: 'relu' }))(x);
+ */
 export const concreteDropout = (wrapped, config) => callable(new ConcreteDropout(wrapped, config));

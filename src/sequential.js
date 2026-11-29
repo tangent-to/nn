@@ -11,9 +11,16 @@ import { Model } from './model.js';
  * `summary`, `toJSON` and everything else; `sequential` only writes the
  * chaining. `concat`, `slice` and `add` join or split tensors, so they belong
  * in the functional API.
- * @param {Array} items - `[nn.input(shape), layer, ...]`
- * @param {Object} [options] - as for `nn.model`
+ * @param {Array<Tensor|import('./graph.js').LayerFn|Layer>} items - `[nn.input(shape), layer, ...]`
+ * @param {ConstructorParameters<typeof Model>[2]} [options] - as for
+ *   `nn.model`: `{ loss, normalizeY, seed, name }`
  * @returns {Model}
+ * @example
+ * const model = nn.sequential([
+ *   nn.input(4),
+ *   nn.dense(16, { activation: 'relu' }),
+ *   nn.dense(1),
+ * ], { loss: 'mse', seed: 1 });
  */
 export function sequential(items, options) {
   if (!Array.isArray(items) || items.length < 2) {

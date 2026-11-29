@@ -26,8 +26,12 @@ export const BUILT_IN_LAYERS = new Set(['dense', 'concat', 'slice', 'add', 'flat
  * Register a custom layer type so a model using it can reload: `fromConfig`
  * receives the config the layer wrote (`layer.config`, its name included)
  * and returns the layer. Parameters are restored by the model afterwards.
+ * Register in every worker too, for `fitMany` (a `setup` module).
  * @param {string} type - the `type` the layer passes to `super`
  * @param {(config: Object) => Layer} fromConfig
+ * @returns {void}
+ * @example
+ * nn.registerLayer('scale', (config) => new Scale(config));
  */
 export function registerLayer(type, fromConfig) {
   if (typeof type !== 'string' || !type || typeof fromConfig !== 'function') throw new Error('registerLayer(type, fromConfig)');
@@ -35,7 +39,14 @@ export function registerLayer(type, fromConfig) {
   customLayers.set(type, fromConfig);
 }
 
-/** Register a function so a model with a lambda layer of that name can reload. */
+/**
+ * Register a function so a model with a lambda layer of that name can reload,
+ * and so `nn.lambda(fn)` saves that name. Register before building the model,
+ * and in every worker for `fitMany`.
+ * @param {string} name
+ * @param {Function} fn - the lambda's function
+ * @returns {void}
+ */
 export function registerLambda(name, fn) {
   if (typeof name !== 'string' || typeof fn !== 'function') throw new Error('registerLambda(name, fn)');
   lambdas.set(name, fn);
@@ -85,9 +96,17 @@ function buildLayer(j) {
 }
 
 /**
+ * Rebuild a model from what `model.toJSON()` returned (or its JSON text,
+ * parsed): the same architecture, weights and target scaling, so it predicts
+ * the same values. Custom layers, lambdas and losses must be registered first.
  * @param {Object} json - what `toJSON` returned
  * @param {Object} [options]
- * @param {Function} [options.loss] - required when the model was trained with a custom loss
+ * @param {Function} [options.loss] - required when the model was trained with
+ *   a custom loss that was not registered
+ * @returns {Model}
+ * @example
+ * const text = JSON.stringify(model);
+ * const copy = nn.fromJSON(JSON.parse(text));
  */
 export function fromJSON(json, options = {}) {
   if (!json || (json.format !== 'nn/1' && json.format !== 'nn/2')) {

@@ -97,12 +97,22 @@ function chunkRows(inputs) {
   return Math.max(1, Math.min(CHUNK_ROWS, Math.floor(CHUNK_STEPS / steps)));
 }
 
+/**
+ * A neural network, with the methods to train and use it: `fit`, `fitSync`,
+ * `predict`, `evaluate`, `predictGradient`, `summary`, `clone`, `toJSON`.
+ * It holds the graph from an input tensor to an output tensor, the parameters
+ * and the loss; `nn.model` and `nn.sequential` make one.
+ */
 export class Model {
   /**
    * @param {Tensor} input - the root tensor, from `nn.input`
    * @param {Tensor} output - the tensor to predict
    * @param {Object} [options]
-   * @param {Function|string} [options.loss='mse']
+   * @param {Function|string} [options.loss='mse'] - a built-in loss by name
+   *   (`'mse'`, `'mae'`, `'huber'`, `'gaussianNLL'`, `'studentTNLL'`,
+   *   `'poissonNLL'`, `'binaryCrossEntropy'`, `'crossEntropy'`), one from
+   *   `nn.losses` (`nn.losses.huber(0.5)`), a registered name, or a function
+   *   `(yPred, yTrue, w) => Var`
    * @param {boolean} [options.normalizeY=false] - standardize the targets in
    *   `fit` and undo it in `predict`; the noise column of a Gaussian head is
    *   shifted back too
@@ -132,10 +142,13 @@ export class Model {
     }
     this.input = input;
     this.output = output;
+    /** @private */
     this.rng = createRng(this.options.seed);
+    /** The seed the model was made with. @type {number} */
     this.seed = this.rng.seed;
 
     // Trace: tensors in topological order, layers in first-use order.
+    /** @private */
     this.tensors = topo(output);
     for (const t of this.tensors) {
       if (t.layer === null && t !== input) {
@@ -146,6 +159,7 @@ export class Model {
     // Layers in the order the user created their first tensor, so names and
     // the summary read top to bottom as the code was written, not as the
     // traversal happened to visit the branches.
+    /** The layers, in the order they were first applied; each has its `name`. @type {Layer[]} */
     this.layers = [];
     for (const t of [...this.tensors].sort((a, b) => a.id - b.id)) if (t.layer && !this.layers.includes(t.layer)) this.layers.push(t.layer);
 
@@ -166,9 +180,14 @@ export class Model {
     if (new Set(this.layers.map((l) => l.name)).size !== this.layers.length) throw new Error('model: two layers share a name');
 
     // Parameters, one build per layer, at the shapes of its first application.
+    /**
+     * The parameters, `{ 'dense_1/W': { data: Float64Array, shape }, … }`, keyed `layer/name`.
+     * @type {Object<string, { data: Float64Array, shape: number[] }>}
+     */
     this.params = {};
-    /** Parameters saved with the model but not trained (a layer built them with `trainable: false`). */
+    /** Parameters saved with the model but not trained (a layer built them with `trainable: false`). @type {Set<string>} */
     this.fixed = new Set();
+    /** @private */
     this.layerInputShapes = new Map();
     for (const t of [...this.tensors].sort((a, b) => a.id - b.id)) {
       if (!t.layer) continue;
@@ -187,26 +206,33 @@ export class Model {
         delete v.trainable;
       }
     }
-    /** Feed keys the loop draws per batch: `{ key: { kind, p, shape } }`. */
+    /** Feed keys the loop draws per batch: `{ key: { kind, p, shape } }`. @private */
     this.stochastic = {};
     for (const layer of this.layers) {
       const spec = layer.stochastic(this.layerInputShapes.get(layer), layer.name);
       if (spec) Object.assign(this.stochastic, spec);
     }
+    /** @private */
     this.hasRegularizers = this.layers.some((l) => l.regularizer !== Layer.prototype.regularizer);
-    /** A bidirectional layer reverses each sequence within its length, from an index the batch carries. */
+    /** A bidirectional layer reverses each sequence within its length, from an index the batch carries. @private */
     this.needsReverse = this.layers.some((l) => l.type === 'bidirectional');
+    /**
+     * The targets' `{ mean, sd }` per column, set by `fit` with `normalizeY`; null otherwise.
+     * @type {{ mean: number[], sd: number[] }|null}
+     */
     this.yStats = null;
     this._compiled = {};
   }
 
+  /** The input's feature shape: `[d]`, or `[steps, features]` (`steps` null when open). */
   get inputShape() {
     return this.input.shape;
   }
+  /** The output's feature shape: `[k]`, or `[steps, k]` for a prediction per step. */
   get outputShape() {
     return this.output.shape;
   }
-  /** The batch as the graph's inputs: `{ X }`, plus `mask` for sequences of unequal length. */
+  /** The batch as the graph's inputs: `{ X }`, plus `mask` for sequences of unequal length. @private */
   inputFeed(X, what) {
     const shape = this.inputShape;
     if (shape.length === 1) return { X: rowsTensor(X, shape[0], what) };
@@ -223,7 +249,7 @@ export class Model {
   get outputWidth() {
     return this.output.shape.at(-1);
   }
-  /** Each row's number of real steps: from the mask, or the batch's length. */
+  /** Each row's number of real steps: from the mask, or the batch's length. @private */
   sequenceLengths(inputs) {
     const [n, T] = inputs.X.shape;
     if (!inputs.mask) return new Array(n).fill(T);
@@ -235,14 +261,16 @@ export class Model {
     });
   }
 
+  /** The number of parameters, fixed ones included. @returns {number} */
   get nParams() {
     return Object.values(this.params).reduce((a, t) => a + t.data.length, 0);
   }
+  /** Whether the model has dropout, so its training objective is random. */
   get isStochastic() {
     return Object.keys(this.stochastic).length > 0;
   }
 
-  /** This layer's parameters out of the flat map, keyed by their own names. */
+  /** This layer's parameters out of the flat map, keyed by their own names. @private */
   layerParams(map, layer) {
     const out = {};
     const prefix = `${layer.name}/`;
@@ -253,6 +281,7 @@ export class Model {
   /**
    * The graph on Vars. `feed.X` is the batch; masks and noise are under the
    * keys `stochastic` lists.
+   * @private
    */
   forward(paramVars, feedVars, training) {
     const values = new Map([[this.input.id, feedVars.X]]);
@@ -267,7 +296,7 @@ export class Model {
     return values.get(this.output.id);
   }
 
-  /** The training objective: loss plus regularizers, dropout on. */
+  /** The training objective: loss plus regularizers, dropout on. @private */
   objective(paramVars, feedVars) {
     let L = this.loss(this.forward(paramVars, feedVars, true), feedVars.y, feedVars.w);
     for (const layer of this.layers) {
@@ -277,7 +306,7 @@ export class Model {
     return L;
   }
 
-  /** Compiled objectives, built once each. */
+  /** Compiled objectives, built once each. @private */
   compiled(which) {
     if (!this._compiled[which]) {
       const fns = {
@@ -292,14 +321,93 @@ export class Model {
   }
 
   /**
-   * Train. See `fit` in fit.js for the options; returns the history.
-   * @returns {Promise<Object>}
+   * Train the model in place, and resolve with the history. Asynchronous: it
+   * yields to the event loop after every epoch, so a page repaints and
+   * `signal` can stop it between two epochs.
+   *
+   * @param {number[]|number[][]|number[][][]} X - rows of features, or for a sequence input
+   *   sequences, each an array of steps of features
+   * @param {number[]|number[][]|number[][][]} y - one target per row (a number, or a row
+   *   of numbers); class labels `0 … K−1` or rows of `K` probabilities for
+   *   `crossEntropy`; for a model that predicts per step, one array of
+   *   targets per sequence, one per real step. A non-finite target needs a
+   *   `sampleWeight` of 0.
+   * @param {Object} [options]
+   * @param {number} [options.epochs=100] - passes over the training rows; for
+   *   L-BFGS, the maximum number of iterations. With `resume`, the total.
+   * @param {number} [options.batchSize=32] - rows per update (L-BFGS uses every row)
+   * @param {'adam'|'sgd'|'momentum'|'rmsprop'|'lbfgs'} [options.optimizer='adam'] -
+   *   by mini-batch, or L-BFGS on the full batch (no dropout, no `workers`)
+   * @param {number} [options.learningRate=1e-3] - of the mini-batch optimizers
+   * @param {Object} [options.optimizerOptions] - passed to opt's update rule
+   *   (`beta1`, `beta2`, `momentum`, …), or to L-BFGS
+   * @param {number} [options.tol=1e-6] - L-BFGS's convergence tolerance
+   * @param {number[]} [options.sampleWeight] - one weight per row (per
+   *   sequence, or an array per step, for targets per step); 0 leaves a row
+   *   out, as for a missing target
+   * @param {number} [options.validationSplit=0] - the fraction of rows held
+   *   out for validation, picked at random
+   * @param {[number[]|number[][]|number[][][], number[]|number[][]|number[][][], number[]?]} [options.validationData] -
+   *   `[X, y]` or `[X, y, sampleWeight]` to validate on, in place of a split
+   * @param {Object<string, (yTrue: any[], yPred: any[]) => number>} [options.metrics] -
+   *   computed each epoch on the validation rows (so with `validationSplit`
+   *   or `validationData`), on the targets' scale, and logged under their
+   *   names; `yPred` is what `predict` returns
+   * @param {Array<Object>} [options.callbacks] - from `nn.callbacks`, or objects with
+   *   `onEpochEnd(epoch, logs, ctx)` and optionally `onTrainEnd(ctx)`,
+   *   `getState()` and `setState(state)`; `ctx` is `{ model, optimizerOptions, stop(reason) }`
+   * @param {(epoch: number, logs: Object<string, number>, ctx: Object) => void} [options.onEpochEnd] -
+   *   called after each epoch (`epoch` from 0), after the callbacks, with
+   *   `logs` `{ loss, valLoss?, ...metrics }` and `ctx` as for callbacks
+   * @param {number} [options.clipNorm] - scale each batch's gradient down to
+   *   this global norm when it is larger
+   * @param {boolean} [options.shuffle=true] - shuffle the training rows every epoch
+   * @param {AbortSignal} [options.signal] - stops training at the end of the
+   *   epoch, with `stopped: 'aborted'`
+   * @param {boolean} [options.verbose=false] - log each epoch's loss to the console
+   * @param {number} [options.precision=1] - `τ` in concrete dropout's regularizers
+   * @param {(checkpoint: Object, epoch: number) => void} [options.onCheckpoint] -
+   *   receives the training state as JSON data at the end of an epoch, to
+   *   pass back as `resume`; `checkpoint.model` is the model's `toJSON()`
+   * @param {number} [options.checkpointEvery=1] - epochs between checkpoints;
+   *   the last epoch always has one
+   * @param {Object} [options.resume] - a checkpoint to continue from:
+   *   `nn.fromJSON(checkpoint.model).fit(X, y, { ...sameOptions, resume: checkpoint })`.
+   *   Needs the same data, optimizer, batch size and shuffle, and fresh
+   *   callbacks of the same kinds; ends as an uninterrupted run would.
+   * @param {number|'auto'} [options.workers=1] - data-parallel: each batch's
+   *   gradient computed by this many workers on shards of its rows; `'auto'`
+   *   is the cores but one. Not with L-BFGS.
+   * @param {string|URL|Array<string|URL>} [options.setup] - with workers:
+   *   modules every worker imports, which register custom code (see `fitMany`)
+   * @param {() => (Worker|Promise<Worker>)} [options.createWorker] - with
+   *   workers: starts one worker (see `fitMany`)
+   * @param {string|URL} [options.workerModule] - with workers: the module a
+   *   worker imports, which exports `serveWorker`; nn's own by default
+   * @returns {Promise<{ loss: number[], valLoss?: number[], epochs: number, stopped: string|null, workers?: number, [metric: string]: any }>}
+   *   the history: the training loss per epoch, `valLoss` with validation
+   *   data, one array per metric, the epochs run, why training stopped early
+   *   (`'aborted'`, `'converged'`, a callback's reason) or null, and with
+   *   `workers` the number that ran (0 when none could start)
+   * @example
+   * const history = await model.fit(X, y, {
+   *   epochs: 200, batchSize: 32, validationSplit: 0.2,
+   *   callbacks: [nn.callbacks.earlyStopping({ patience: 20 })],
+   * });
+   * history.valLoss.at(-1);
    */
   fit(X, y, options = {}) {
     return runFit(this, X, y, options);
   }
 
-  /** The same loop, blocking: for a caller whose contract is synchronous. */
+  /**
+   * `fit`, blocking: the same loop, options and history, without yielding to
+   * the event loop, for a caller whose contract is synchronous. No `workers`.
+   * @param {number[]|number[][]|number[][][]} X
+   * @param {number[]|number[][]|number[][][]} y
+   * @param {Parameters<Model['fit']>[2]} [options] - as for `fit`
+   * @returns {Awaited<ReturnType<Model['fit']>>} the history
+   */
   fitSync(X, y, options = {}) {
     return runFitSync(this, X, y, options);
   }
@@ -309,6 +417,12 @@ export class Model {
    * `normalizeY`. With `metrics`, the same `{ name: (yTrue, yPred) => number }`
    * map `fit` takes, `{ loss, ...metrics }`, the metrics on the prediction
    * scale, as `fit` logs them for validation data.
+   * @param {number[]|number[][]|number[][][]} X
+   * @param {number[]|number[][]|number[][][]} y
+   * @param {Object} [options]
+   * @param {number[]} [options.sampleWeight]
+   * @param {Object<string, (yTrue: any[], yPred: any[]) => number>} [options.metrics]
+   * @returns {any} the loss, a number; with `metrics`, `{ loss, ...metrics }`
    */
   evaluate(X, y, { sampleWeight, metrics } = {}) {
     const feed = this.targetFeed(this.inputFeed(X, 'evaluate'), y, sampleWeight, 'evaluate');
@@ -321,7 +435,7 @@ export class Model {
     return out;
   }
 
-  /** The inputs plus `{ y, w }` for a loss, with `y` standardized when the model does that. */
+  /** The inputs plus `{ y, w }` for a loss, with `y` standardized when the model does that. @private */
   targetFeed(inputs, y, sampleWeight, what) {
     const n = inputs.X.shape[0];
     if (!Array.isArray(y) || y.length === 0) throw new Error(`${what}: y: expected a non-empty array of rows`);
@@ -336,6 +450,7 @@ export class Model {
    * and `sampleWeight[i]` is a weight for the sequence or one per step.
    * Padded steps become missing targets with weight zero, so the loss's
    * weighted mean runs over the real steps only.
+   * @private
    */
   stepFeed(inputs, y, sampleWeight, what) {
     const [n, T] = inputs.X.shape;
@@ -377,7 +492,7 @@ export class Model {
     };
   }
 
-  /** Targets per row: a number, or a row of numbers, each. */
+  /** Targets per row: a number, or a row of numbers, each. @private */
   rowTargets(inputs, y, sampleWeight, what, rowName = (i) => `row ${i}`) {
     const n = inputs.X.shape[0];
     const is2d = Array.isArray(y[0]) || y[0] instanceof Float64Array;
@@ -440,6 +555,7 @@ export class Model {
    * Targets for a softmax head: class labels `0 … K−1`, one per row, become
    * one-hot rows; rows of `K` probabilities are taken as they are. A missing
    * label (not finite) is allowed with a zero weight, as for regression.
+   * @private
    */
   classFeed(inputs, y, sampleWeight, what, rowName = (i) => `row ${i}`) {
     const n = inputs.X.shape[0];
@@ -473,20 +589,53 @@ export class Model {
   }
 
   /**
-   * Predict.
+   * Predict, on the targets' scale.
    *
    * `predict(X)` is the point prediction, dropout off: a flat array for one
-   * mean column, rows otherwise. `predict(X, { samples: k, seed })` runs `k`
-   * passes with dropout on and returns `{ mean, std, epistemic, aleatoric }`
-   * on the prediction scale. Aleatoric spread comes from the Gaussian head.
-   * `predict(X, { returnStd: true })` on a Gaussian head returns
-   * `{ mean, std }` from the noise column alone.
+   * mean column, rows otherwise. What a value is follows the loss: the mean
+   * (`mse`, `mae`, `huber`, and the first column of `gaussianNLL` and
+   * `studentTNLL`), the rate (`poissonNLL`), `P(y = 1)`
+   * (`binaryCrossEntropy`), a row of class probabilities (`crossEntropy`).
+   * For a model that predicts per step, one array per sequence, of its real
+   * steps.
+   *
+   * `predict(X, { samples: k, seed })` runs `k` passes with dropout on (Monte
+   * Carlo dropout) and returns `{ mean, std, epistemic, aleatoric }`, arrays
+   * shaped as the point prediction: the passes' mean, the spread of the
+   * passes (epistemic), a Gaussian head's noise averaged in variance
+   * (aleatoric, else 0), and `std = √(epistemic² + aleatoric²)`.
+   *
+   * `predict(X, { returnStd: true })` on a Gaussian head (`gaussianNLL`,
+   * `studentTNLL`) returns `{ mean, std }`, `std` the noise column alone.
    *
    * Rows go through in chunks of `batchSize`: the compiled pass keeps a value
    * per node for the rows it was given, which for a layer unrolled over many
    * steps is large. By default a chunk holds 128 rows, or fewer for sequences,
    * so that it holds at most 4096 steps: 40 sequences of 100 steps. Speed does
    * not depend on it. Rows are independent, so the chunking changes no value.
+   *
+   * @overload
+   * @param {number[]|number[][]|number[][][]} X - rows, or sequences, as for `fit`
+   * @param {{ batchSize?: number }} [options]
+   * @returns {any[]} a number per row for one mean column, a row of numbers otherwise
+   * @example
+   * model.predict([[0.5, 0.2], [0.1, 0.9]]);       // [ŷ₁, ŷ₂], for one output column
+   * model.predict([[0.5, 0.2]], { samples: 200 }); // { mean: [ŷ], std: [s], epistemic: [e], aleatoric: [a] }
+   */
+  /**
+   * Monte Carlo dropout: `samples` passes with dropout on.
+   * @overload
+   * @param {number[]|number[][]|number[][][]} X
+   * @param {{ samples: number, seed?: number, batchSize?: number }} options - `seed`
+   *   for the masks, else drawn from the model's generator
+   * @returns {{ mean: any[], std: any[], epistemic: any[], aleatoric: any[] }}
+   */
+  /**
+   * A Gaussian head's mean and noise.
+   * @overload
+   * @param {number[]|number[][]|number[][][]} X
+   * @param {{ returnStd: true, batchSize?: number }} options
+   * @returns {{ mean: any[], std: any[] }}
    */
   predict(X, { samples, seed, returnStd = false, batchSize } = {}) {
     if (batchSize !== undefined && !(Number.isInteger(batchSize) && batchSize >= 1)) {
@@ -550,7 +699,7 @@ export class Model {
     };
   }
 
-  /** A compiled forward pass over `feed`, `batchSize` rows at a time: the raw output rows. */
+  /** A compiled forward pass over `feed`, `batchSize` rows at a time: the raw output rows. @private */
   forwardRows(which, feed, batchSize) {
     const n = feed.X.shape[0];
     const run = this.compiled(which);
@@ -568,7 +717,7 @@ export class Model {
     return out;
   }
 
-  /** Raw output rows back on the target scale, per the loss head. */
+  /** Raw output rows back on the target scale, per the loss head. @private */
   decodeRaw(out) {
     const rows = out.map((r) => r.slice());
     if (!this.yStats) return rows;
@@ -584,7 +733,7 @@ export class Model {
     return rows;
   }
 
-  /** `{ mean, sd? }` from raw output rows: mean as a flat array for one column. */
+  /** `{ mean, sd? }` from raw output rows: mean as a flat array for one column. @private */
   decode(out) {
     const rows = this.decodeRaw(out);
     if (this.loss.head === 'gaussian') return { mean: rows.map((r) => r[0]), sd: rows.map((r) => Math.exp(r[1])) };
@@ -597,6 +746,9 @@ export class Model {
   /**
    * d mean / d x at one row, through grad's `jacobian`: a flat array for one
    * mean column, one row per mean column otherwise, on the target scale.
+   * Vector inputs only.
+   * @param {number[]} x - one row
+   * @returns {any[]} `[d]`, or `[k, d]` for `k` mean columns (classes for `crossEntropy`)
    */
   predictGradient(x) {
     if (this.inputShape.length !== 1) throw new Error('predictGradient: not available for sequence inputs in this version');
@@ -624,19 +776,32 @@ export class Model {
     return k === 1 ? rows[0] : rows;
   }
 
-  /** A fresh model on the same graph, with new weights from `seed`. */
+  /**
+   * A fresh model on the same graph and options, untrained, with new weights
+   * from `seed`.
+   * @param {Object} [options]
+   * @param {number} [options.seed] - drawn from this model's generator when absent
+   * @returns {Model}
+   */
   clone({ seed } = {}) {
     return new Model(this.input, this.output, { ...this.options, seed: seed ?? this.rng.int() });
   }
 
-  /** A copy of the parameters, `{ key: { data, shape } }`. */
+  /**
+   * A copy of the parameters, `{ key: { data, shape } }`.
+   * @returns {Object<string, { data: Float64Array, shape: number[] }>}
+   */
   getParams() {
     const out = {};
     for (const [k, v] of Object.entries(this.params)) out[k] = { data: Float64Array.from(v.data), shape: v.shape.slice() };
     return out;
   }
 
-  /** Write parameters in place; keys and sizes must match. */
+  /**
+   * Write parameters in place; keys and sizes must match.
+   * @param {Object<string, { data: ArrayLike<number> }|ArrayLike<number>>} map - as `getParams` returns
+   * @returns {this}
+   */
   setParams(map) {
     for (const [k, v] of Object.entries(this.params)) {
       const src = map[k];
@@ -648,7 +813,11 @@ export class Model {
     return this;
   }
 
-  /** Layers, output shapes and parameter counts, as text. */
+  /**
+   * Layers, output shapes and parameter counts, as text: a line per layer,
+   * with concrete dropout's learned rates.
+   * @returns {string}
+   */
   summary() {
     const into = this.inputShape.length === 1 ? `${this.inputShape[0]} features` : `sequences [${this.inputShape.map((d) => d ?? 'T').join('×')}]`;
     const out = this.sequenceOutput ? `${this.outputWidth} per step` : `${this.outputWidth}`;
@@ -667,7 +836,12 @@ export class Model {
     return lines.join('\n');
   }
 
-  /** The architecture, the parameters and the target statistics, as data. */
+  /**
+   * The architecture, the parameters and the target statistics, as data:
+   * `JSON.stringify(model)` writes it, `nn.fromJSON` rebuilds the model.
+   * Format `nn/1` when nn 0.1 could rebuild the model, `nn/2` otherwise.
+   * @returns {{ format: 'nn/1'|'nn/2', name: string, seed: number, options: Object, layers: Object[], tensors: Object[], output: number, params: Object<string, { data: number[], shape: number[] }>, yStats: { mean: number[], sd: number[] }|null }}
+   */
   toJSON() {
     // Tensors in creation order: a tensor is always created after its inputs,
     // and `fromJSON` replaying that order recreates the same names and summary.
@@ -753,5 +927,29 @@ function topo(root) {
   return order;
 }
 
-/** `nn.model(input, output, options)`. */
+/**
+ * A model from the input tensor to the output tensor, the functional API:
+ * apply layers to `nn.input(…)`, then `nn.model(x, out, options)`.
+ * @param {Tensor} input - from `nn.input`
+ * @param {Tensor} output - a vector per row, or per step of the input sequence
+ * @param {Object} [options]
+ * @param {Function|string} [options.loss='mse'] - a built-in loss by name
+ *   (`'mse'`, `'mae'`, `'huber'`, `'gaussianNLL'` on `[mean, log sd]`,
+ *   `'studentTNLL'`, `'poissonNLL'` on a log-rate, `'binaryCrossEntropy'` on
+ *   a logit, `'crossEntropy'` on one logit per class), one from `nn.losses`
+ *   (`nn.losses.huber(0.5)`), a name given to `registerLoss`, or a function
+ *   `(yPred, yTrue, w) => Var`
+ * @param {boolean} [options.normalizeY=false] - standardize the targets in
+ *   `fit` and undo it in `predict` (mean and Gaussian heads)
+ * @param {number} [options.seed] - for initialization, shuffles, masks and
+ *   noise; from the clock when absent
+ * @param {string} [options.name='model']
+ * @returns {Model}
+ * @example
+ * const x = nn.input(2);
+ * const h = nn.dense(32, { activation: 'relu' })(x);
+ * const model = nn.model(x, nn.dense(1)(h), { loss: 'mse', seed: 1 });
+ * await model.fit(X, y, { epochs: 50 });
+ * model.predict([[0.5, 0.2]]);   // [number]
+ */
 export const model = (input, output, options) => new Model(input, output, options);

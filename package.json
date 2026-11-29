@@ -6,8 +6,10 @@
   "main": "./dist/index.js",
   "module": "./dist/index.js",
   "browser": "./dist/index.js",
+  "types": "./types/index.d.ts",
   "exports": {
     ".": {
+      "types": "./types/index.d.ts",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     }
@@ -17,10 +19,13 @@
     "dist",
     "README.md",
     "LICENSE",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "types",
+    "llms.txt",
+    "llms-full.txt"
   ],
   "scripts": {
-    "prepare": "npm run build:browser",
+    "prepare": "npm run build:browser && npm run build:docs",
     "test": "vitest",
     "test:run": "vitest run",
     "test:runtimes": "node tests/runtimes/runtime.mjs && deno run -A tests/runtimes/runtime.mjs && node tests/runtimes/browsers.mjs",
@@ -32,8 +37,9 @@
     "jsr:publish:dry-run": "deno publish --dry-run --allow-dirty",
     "deno:check": "deno check src/index.js",
     "deno:lint": "deno lint src/",
-    "version": "node scripts/sync-version.mjs && git add deno.json",
-    "test:bundlers": "node tests/runtimes/bundlers.mjs"
+    "version": "node scripts/sync-version.mjs && git add deno.json src/version.js",
+    "test:bundlers": "node tests/runtimes/bundlers.mjs",
+    "build:docs": "node scripts/docs.mjs"
   },
   "keywords": [
     "neural-network",
@@ -63,6 +69,7 @@
   },
   "devDependencies": {
     "esbuild": "^0.25.11",
+    "typescript": "^6.0.3",
     "vitest": "^1.6.0"
   }
 }

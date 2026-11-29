@@ -17,16 +17,7 @@ export function cos2pi(v) {
   return cos(mul(a, 2 * Math.PI));
 }
 
-/**
- * Random Fourier features (Tancik et al., 2020): `x` in `R^d` to
- * `[cos(2π x B), sin(2π x B)]`, `[2m]`, with `B` `[d, m]` drawn from
- * `N(0, scale²)`. A small network then fits functions of a few inputs with
- * detail at the scale `1 / scale`, which it misses on `x` itself. On the last
- * axis, so a sequence `[T, d]` gives `[T, 2m]`.
- *
- * `B` is drawn from the model's generator, or from `seed` when given (the same
- * `B` in every model), saved with the model, and fixed unless `learnable`.
- */
+/** The layer {@link fourierFeatures} makes. */
 export class FourierFeatures extends Layer {
   constructor(m, config = {}) {
     const { scale = 1, learnable = false, seed, name } = config;
@@ -53,5 +44,23 @@ export class FourierFeatures extends Layer {
   }
 }
 
-/** `nn.fourierFeatures(m, { scale, learnable, seed })`. @see FourierFeatures */
+/**
+ * Random Fourier features (Tancik et al., 2020): `x` in `R^d` to
+ * `[cos(2π x B), sin(2π x B)]`, `[2m]`, with `B` `[d, m]` drawn from
+ * `N(0, scale²)`. A small network then fits functions of a few inputs with
+ * detail at the scale `1 / scale`, which it misses on `x` itself. On the last
+ * axis, so a sequence `[T, d]` gives `[T, 2m]`. `B` is saved with the model,
+ * and fixed unless `learnable`.
+ * @param {number} m - frequencies; the output has `2m` features
+ * @param {Object} [config]
+ * @param {number} [config.scale=1] - the standard deviation of `B`
+ * @param {boolean} [config.learnable=false] - train `B`
+ * @param {number} [config.seed] - draw `B` from this seed (the same `B` in
+ *   every model) rather than from the model's generator
+ * @param {string} [config.name]
+ * @returns {import('../graph.js').LayerFn}
+ * @example
+ * const x = nn.input(2);
+ * const h = nn.dense(64, { activation: 'relu' })(nn.fourierFeatures(32, { scale: 5 })(x));
+ */
 export const fourierFeatures = (m, config) => callable(new FourierFeatures(m, config));

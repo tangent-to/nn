@@ -10,6 +10,9 @@ JSON file. Runs in Node, Deno and browsers.
 npm install @tangent.to/nn      # or: deno add jsr:@tangent/nn
 ```
 
+Types ship with the package. In a notebook, `await nn.help('dense')` returns
+an export's documentation; `llms-full.txt` in the package holds all of it.
+
 ```js
 import nn from '@tangent.to/nn';
 

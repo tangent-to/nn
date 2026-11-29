@@ -12,7 +12,10 @@
 
 let nextTensorId = 1;
 
-/** A batch of rows of shape `shape` each (a vector, or a sequence `[T, F]`), not yet computed. */
+/**
+ * A batch of rows of shape `shape` each (a vector, or a sequence `[T, F]`),
+ * not yet computed: what `nn.input` and a layer applied to a tensor return.
+ */
 export class Tensor {
   /**
    * @param {number[]} shape - feature shape, the batch axis excluded
@@ -21,6 +24,7 @@ export class Tensor {
    */
   constructor(shape, layer = null, inputs = []) {
     this.id = nextTensorId++;
+    /** The feature shape, the batch axis excluded: `[d]` or `[T, F]` (`T` null when open). */
     this.shape = shape.slice();
     this.layer = layer;
     this.inputs = inputs;
@@ -28,11 +32,13 @@ export class Tensor {
 }
 
 /**
- * A layer: a type, a configuration, and the two things `model` needs of it,
+ * A layer, and the base class to extend for a custom one: a type, a
+ * configuration, and the two things `model` needs of it,
  * `outputShape` and `compute`. Layers with parameters also implement `build`.
  *
- * A layer is called on tensors, `layer(x)`, and returns a tensor. The callable
- * is a function whose `layer` property is the instance; see {@link callable}.
+ * nn's factories return a layer callable on tensors, `nn.dense(8)(x)`, a
+ * function whose `layer` property is the instance. An instance applies with
+ * `layer.apply(x)`, and `sequential` takes it as it is.
  */
 export class Layer {
   /**
@@ -40,13 +46,20 @@ export class Layer {
    * @param {Object} config - what `toJSON` writes and `fromJSON` rebuilds from
    */
   constructor(type, config = {}) {
+    /** The type name, as `summary` and the saved model show it. */
     this.type = type;
+    /** The configuration `toJSON` saves and a registered `fromConfig` receives. */
     this.config = config;
     /** Assigned by `model` in graph order unless the config names the layer. */
     this.name = config.name ?? null;
   }
 
-  /** Feature shape of the output given the input feature shapes. */
+  /**
+   * Feature shape of the output given the input feature shapes (batch axis
+   * excluded; `null` for an open number of steps). Throw to refuse an input.
+   * @param {Array<Array<number|null>>} _inputShapes - one shape per input tensor
+   * @returns {Array<number|null>}
+   */
   outputShape(_inputShapes) {
     throw new Error(`${this.type}: outputShape is not implemented`);
   }
@@ -57,6 +70,7 @@ export class Layer {
    * saved but not trained. Layers without parameters return null.
    * @param {number[][]} _inputShapes
    * @param {{ float: () => number, normal: () => number }} _rng
+   * @returns {Object<string, { data: Float64Array, shape: number[], trainable?: boolean }>|null}
    */
   build(_inputShapes, _rng) {
     return null;
@@ -68,7 +82,9 @@ export class Layer {
    * @param {import('@tangent.to/grad').Var[]} _inputs - one Var of shape [n, d] per input tensor
    * @param {Object} _ctx - `{ training, feed, name, n }`: the mode, the feed map
    *   (where a mask drawn by the loop is found under `${name}/mask`), the
-   *   layer's name, and the batch size
+   *   layer's name, and the batch size; `mask` (`[n, T]`, 1 for a real
+   *   step) when a batch of sequences is padded
+   * @returns {import('@tangent.to/grad').Var} the output, `[n, ...outputShape]`
    */
   compute(_params, _inputs, _ctx) {
     throw new Error(`${this.type}: compute is not implemented`);
@@ -78,6 +94,7 @@ export class Layer {
    * Inputs the training loop must draw for this layer per batch, as
    * `{ key: { kind: 'dropout'|'uniform', p, shape } }`, keyed by the feed name.
    * Null for a layer that needs none.
+   * @returns {Object<string, { kind: 'dropout'|'uniform', p?: number, shape: Array<number|null> }>|null}
    */
   stochastic(_inputShapes, _name) {
     return null;
@@ -86,6 +103,7 @@ export class Layer {
   /**
    * A term added to the training objective, or null. Receives the layer's
    * parameter Vars and the feed Vars (for coefficients that depend on `N`).
+   * @returns {import('@tangent.to/grad').Var|null}
    */
   regularizer(_params, _feed, _name) {
     return null;
@@ -96,7 +114,11 @@ export class Layer {
     return this.config.name ? `${this.type} "${this.config.name}"` : this.type;
   }
 
-  /** Apply to tensors, recording the application. */
+  /**
+   * Apply to tensors, recording the application: what calling the layer does.
+   * @param {...Tensor} inputs
+   * @returns {Tensor}
+   */
   apply(...inputs) {
     for (const t of inputs) {
       if (!(t instanceof Tensor)) {
@@ -116,8 +138,17 @@ export class Layer {
 }
 
 /**
+ * A layer as nn's factories return it: call it on a tensor, `nn.dense(8)(x)`,
+ * to apply it; `.layer` is the `Layer` instance. One layer applied twice
+ * shares its weights.
+ * @typedef {((...inputs: Tensor[]) => Tensor) & { layer: Layer }} LayerFn
+ */
+
+/**
  * Make a layer callable: `dense(32)(x)`. The function carries the instance as
  * `.layer`, which is all `model` reads.
+ * @param {Layer} layer
+ * @returns {LayerFn}
  */
 export function callable(layer) {
   const fn = (...inputs) => layer.apply(...inputs);
@@ -137,7 +168,11 @@ export function layerOf(x) {
  * sequence of `T` steps of `F` features per row. `T` may be `null`: the
  * sequences then have any length, and each batch is padded to its longest,
  * with a mask the recurrent layers read so padding changes nothing.
- * @param {number|Array<number|null>} shape
+ * @param {number|Array<number|null>} shape - `d`, or `[steps, features]`
+ * @returns {Tensor}
+ * @example
+ * const x = nn.input(4);           // rows of 4 features
+ * const s = nn.input([null, 3]);   // sequences of any length, 3 features per step
  */
 export function input(shape) {
   if (typeof shape === 'number') {

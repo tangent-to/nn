@@ -2,8 +2,11 @@ import { add, div, exp, log, matmul, max, minimum, mul, relu, sigmoid, sub, sum,
 import { Layer, callable } from '../graph.js';
 
 /**
- * Activations, as expressions. `relu`, `tanh` and `sigmoid` are grad kernels;
- * the rest are written in them and cost a few nodes each.
+ * The activations layers take by name (`dense`, `conv1d`,
+ * `transformerEncoder`), as functions of a grad `Var`. `relu`, `tanh` and
+ * `sigmoid` are grad kernels; the rest are written in them and cost a few
+ * nodes each. `gelu` is the tanh approximation; `softmax` is on the last axis.
+ * @type {Record<'linear'|'relu'|'tanh'|'sigmoid'|'softplus'|'elu'|'gelu'|'softmax', (x: import('@tangent.to/grad').Var) => import('@tangent.to/grad').Var>}
  */
 export const activations = {
   linear: (x) => x,
@@ -23,13 +26,7 @@ export const activations = {
   },
 };
 
-/**
- * A fully connected layer: `activation(X · W + b)`, on the last axis. On a
- * sequence `[T, F]` the same weights apply at every step, giving `[T, units]`.
- *
- * Glorot-uniform weights by default, He-uniform when the activation is relu
- * (where Glorot halves the signal at every layer), zero biases.
- */
+/** The layer {@link dense} makes. */
 export class Dense extends Layer {
   constructor(units, config = {}) {
     const { activation = 'linear', useBias = true, init, name } = config;
@@ -62,5 +59,28 @@ export class Dense extends Layer {
   }
 }
 
-/** @see Dense */
+/**
+ * A fully connected layer: `activation(x · W + b)`, on the last axis, `[F]` to
+ * `[units]`. On a sequence `[T, F]` the same weights apply at every step,
+ * giving `[T, units]`.
+ *
+ * Weights `W` `[F, units]`, Glorot uniform by default, He uniform when the
+ * activation is relu (where Glorot halves the signal at every layer); biases
+ * `b` `[units]`, zero.
+ *
+ * @param {number} units - output features
+ * @param {Object} [config]
+ * @param {'linear'|'relu'|'tanh'|'sigmoid'|'softplus'|'elu'|'gelu'|'softmax'|((z: import('@tangent.to/grad').Var) => import('@tangent.to/grad').Var)} [config.activation='linear'] -
+ *   a name from `activations`, or a function of the Var in grad ops (not
+ *   saved by `toJSON`: for a model you save, follow a linear layer with `lambda`)
+ * @param {boolean} [config.useBias=true]
+ * @param {'glorot'|'he'} [config.init] - `'he'` with relu, `'glorot'` otherwise
+ * @param {string} [config.name] - the layer's name in `summary` and the saved
+ *   model; `dense_1`, `dense_2`, … by default
+ * @returns {import('../graph.js').LayerFn} the layer: call it on a tensor
+ * @example
+ * const x = nn.input(4);
+ * const h = nn.dense(16, { activation: 'relu' })(x);  // [16]
+ * const model = nn.model(x, nn.dense(1)(h));
+ */
 export const dense = (units, config) => callable(new Dense(units, config));

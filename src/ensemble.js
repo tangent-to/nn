@@ -8,13 +8,17 @@
 import { fitMany, freshCallback } from './parallel.js';
 
 /**
+ * A deep ensemble: `members` clones of `model` with different seeds, each
+ * fitted on `(X, y)`, predicting their mean and spread. Better calibrated
+ * than Monte Carlo dropout when the fits are affordable.
+ *
  * @param {import('./model.js').Model} model - the template; it is not trained itself
- * @param {number[][]} X
- * @param {number[]|number[][]} y
+ * @param {number[]|number[][]|number[][][]} X - as for `fit`
+ * @param {number[]|number[][]|number[][][]} y
  * @param {Object} [options]
  * @param {number} [options.members=5]
  * @param {number[]} [options.seeds] - one per member; drawn from the template's rng otherwise
- * @param {Object|((member: number) => Object)} [options.fit] - each member's `fit` options, or a
+ * @param {Object|((member: number) => Object)} [options.fit={}] - each member's `fit` options, or a
  *   function of the member's index returning them. Each member gets its own
  *   `earlyStopping` and `modelCheckpoint`, made like the ones given; another
  *   callback, an `onEpochEnd` or an `onCheckpoint` given once is shared by
@@ -23,9 +27,16 @@ import { fitMany, freshCallback } from './parallel.js';
  * @param {number|'auto'} [options.workers=1] - fit the members in this many workers
  *   (see `fitMany`); the members are the same either way
  * @param {string|URL|Array<string|URL>} [options.setup] - see `fitMany`
- * @param {Function} [options.createWorker] - see `fitMany`
+ * @param {() => (Worker|Promise<Worker>)} [options.createWorker] - see `fitMany`
  * @param {string|URL} [options.workerModule] - see `fitMany`
- * @returns {Promise<{ members: import('./model.js').Model[], predict: Function }>}
+ * @returns {Promise<{ members: import('./model.js').Model[], predict: (X: number[]|number[][]|number[][][]) => { mean: any[], std: any[], epistemic: any[], aleatoric: any[] } }>}
+ *   the fitted members, and `predict(X)`: the members' mean, the spread of
+ *   their means (epistemic), a Gaussian head's noise averaged in variance
+ *   (aleatoric, else 0), and `std = √(epistemic² + aleatoric²)`, each shaped
+ *   as `model.predict(X)`
+ * @example
+ * const { members, predict } = await nn.ensemble(model, X, y, { members: 5, fit: { epochs: 100 } });
+ * const { mean, std } = predict(Xnew);
  */
 export async function ensemble(model, X, y, { members = 5, seeds, fit = {}, workers = 1, setup, createWorker, workerModule } = {}) {
   if (model.sequenceOutput) throw new Error('ensemble: a model with targets per step is not supported in this version');

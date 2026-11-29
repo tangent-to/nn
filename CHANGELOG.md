@@ -57,6 +57,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `nn.grad`: the grad nn computes with, for custom layers and losses.
 - Shape errors name the layer and, when a layer computes another shape than
   it declared, both shapes.
+- Type definitions, generated from the JSDoc.
+- `help(name)` returns an export's documentation, for notebooks and coding
+  assistants; `llms.txt` and `llms-full.txt` ship with the package.
 
 ### Changed
 - Requires grad 0.4.
