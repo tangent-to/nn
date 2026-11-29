@@ -1,28 +1,20 @@
-import { add, concat, matmul, maximum, minimum, mul, neg, sub } from '@tangent.to/grad';
+import { concat, cos, matmul, maximum, minimum, mul, neg, sub } from '@tangent.to/grad';
 import { createRng } from '@tangent.to/proba';
 import { Layer, callable } from '../graph.js';
 
-/** Taylor coefficients of sin, (−1)^k / (2k + 1)!, k = 0 … 11: below 1e-20 on [−π/2, π/2]. */
-const SIN = [];
-for (let k = 0, f = 1; k < 12; k++, f *= (2 * k) * (2 * k + 1)) SIN.push((k % 2 ? -1 : 1) / f);
-
 /**
- * `cos(2π v)` elementwise, in grad's ops (grad has no cos). The argument is
- * reduced by folds that keep `cos(2π ·)`, each exact in floating point:
- * `|v|`, then `min(a, 2P − a)` (a reflection about `P`) for `P = 2⁵², …, 1, ½`,
- * which leaves `a` in `[0, ½]`; then `cos(2π a) = −sin(2π (a − ¼))` by its
- * Taylor series. No rounding in the reduction, so it holds for any double,
- * and the gradient, through the folds' ±1, is `−2π sin(2π v)`.
+ * `cos(2π v)` elementwise. The argument is first reduced by folds that keep
+ * `cos(2π ·)`, each exact in floating point: `|v|`, then `min(a, 2P − a)` (a
+ * reflection about `P`) for `P = 2⁵², …, 1, ½`, which leaves `a` in `[0, ½]`.
+ * No rounding in the reduction, so it holds for any double (`2π v` itself
+ * would lose `|v|·ε` of the angle), and the gradient, through the folds' ±1,
+ * is `−2π sin(2π v)`.
  */
 export function cos2pi(v) {
   // Above 2^53 every double is an even integer, where cos(2π v) = 1 as at 2^53.
   let a = minimum(maximum(v, neg(v)), 2 ** 53);
   for (let P = 2 ** 52; P >= 0.5; P /= 2) a = minimum(a, sub(2 * P, a));
-  const h = mul(sub(a, 0.25), 2 * Math.PI);
-  const h2 = mul(h, h);
-  let s = SIN[SIN.length - 1];
-  for (let k = SIN.length - 2; k >= 0; k--) s = add(SIN[k], mul(h2, s));
-  return neg(mul(h, s));
+  return cos(mul(a, 2 * Math.PI));
 }
 
 /**

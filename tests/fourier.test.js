@@ -4,7 +4,7 @@
  * References: tests/references/fourier_reference.py computes
  * [cos(2π x B), sin(2π x B)] in PyTorch float64 (outputs, gradients of
  * L = sum(weight · output) for x and B), fourier_reference.R in base R, on
- * the same x and B; nn computes cos and sin in grad's ops (src/layers/fourier.js).
+ * the same x and B; nn reduces the angle exactly and calls grad's cos (src/layers/fourier.js).
  */
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
