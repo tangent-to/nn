@@ -53,7 +53,8 @@ export class Layer {
 
   /**
    * Fresh parameters for these input shapes: a map of tensors
-   * `{ data: Float64Array, shape }`. Layers without parameters return null.
+   * `{ data: Float64Array, shape }`, with `trainable: false` for one that is
+   * saved but not trained. Layers without parameters return null.
    * @param {number[][]} _inputShapes
    * @param {{ float: () => number, normal: () => number }} _rng
    */

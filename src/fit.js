@@ -399,12 +399,14 @@ export function* epochs(model, X, y, options = {}) {
   };
 
   const step = model.compiled('train');
+  // Fixed parameters (fourierFeatures' B) are saved, not trained.
+  const trained = Object.keys(model.params).filter((k) => !model.fixed.has(k));
 
   if (optimizer === 'lbfgs') {
     if (model.isStochastic) {
       throw new Error('fit: L-BFGS needs a deterministic objective; this model has dropout. Use adam, or drop the dropout layers.');
     }
-    const keys = Object.keys(model.params);
+    const keys = trained;
     const sizes = keys.map((k) => model.params[k].data.length);
     const total = sizes.reduce((a, b) => a + b, 0);
     const flatten = (map) => {
@@ -469,8 +471,9 @@ export function* epochs(model, X, y, options = {}) {
       };
       const { value, gradient } = step(model.params, feed);
       if (!Number.isFinite(value)) throw nonFinite(value, epoch);
+      for (const k of model.fixed) delete gradient[k];
       if (clipNorm) clip(gradient, clipNorm);
-      for (const k of Object.keys(model.params)) state[k] = update(model.params[k].data, gradient[k].data, state[k] ?? null, optOpts);
+      for (const k of trained) state[k] = update(model.params[k].data, gradient[k].data, state[k] ?? null, optOpts);
       lossSum += value * batchWeight;
       weightSum += batchWeight;
     }

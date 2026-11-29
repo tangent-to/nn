@@ -22,6 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ffDim, activation, normFirst, dropout })` (PyTorch's), `nn.positionalEncoding()`
   and `nn.globalPool({ mode })` (mean or max).
 - `nn.layerNorm()` and `nn.embedding(vocabulary, dim)`.
+- `nn.conv1d(filters, kernelSize, { stride, padding, dilation, activation, useBias, init })`,
+  `nn.maxPool1d(size, { stride })` and `nn.avgPool1d(size, { stride })`: PyTorch's
+  on a sequence, dense's initialization; `'same'` padding on sequences of any length.
+- `nn.fourierFeatures(m, { scale, learnable, seed })`: random Fourier features,
+  `B` drawn from the model's generator, saved, fixed unless `learnable`.
 - Multiclass classification: the `crossEntropy` loss on logits, from labels or
   probability rows, with sample weights and missing labels; `predict` returns
   probabilities (Monte Carlo included), `predictGradient` their gradients.
@@ -74,7 +79,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Validation
 - GRU, LSTM, bidirectional, attention, encoder blocks, softmax,
-  cross-entropy, layer normalization and embeddings against PyTorch and base R
+  cross-entropy, layer normalization, embeddings, conv1d, pooling and Fourier
+  features against PyTorch and base R
   in float64, to 1e-12 (an ill-conditioned layer norm to 1e-8);
   `npm run references` regenerates the fixtures.
 - A sequence gives bit-for-bit the same output alone and in a padded batch;

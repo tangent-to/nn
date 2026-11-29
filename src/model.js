@@ -167,6 +167,8 @@ export class Model {
 
     // Parameters, one build per layer, at the shapes of its first application.
     this.params = {};
+    /** Parameters saved with the model but not trained (a layer built them with `trainable: false`). */
+    this.fixed = new Set();
     this.layerInputShapes = new Map();
     for (const t of [...this.tensors].sort((a, b) => a.id - b.id)) {
       if (!t.layer) continue;
@@ -178,7 +180,12 @@ export class Model {
       }
       this.layerInputShapes.set(t.layer, shapes);
       const built = t.layer.build(shapes, this.rng);
-      if (built) for (const [k, v] of Object.entries(built)) this.params[`${t.layer.name}/${k}`] = v;
+      if (!built) continue;
+      for (const [k, v] of Object.entries(built)) {
+        this.params[`${t.layer.name}/${k}`] = v;
+        if (v.trainable === false) this.fixed.add(`${t.layer.name}/${k}`);
+        delete v.trainable;
+      }
     }
     /** Feed keys the loop draws per batch: `{ key: { kind, p, shape } }`. */
     this.stochastic = {};
@@ -651,10 +658,12 @@ export class Model {
       if (!t.layer) continue;
       const lp = this.layerParams(this.params, t.layer);
       const count = Object.values(lp).reduce((a, p) => a + p.data.length, 0);
-      const extra = t.layer.type === 'concreteDropout' ? `  p = ${t.layer.rate(lp).map((p) => p.toFixed(3)).join(', ')}` : '';
+      let extra = t.layer.type === 'concreteDropout' ? `  p = ${t.layer.rate(lp).map((p) => p.toFixed(3)).join(', ')}` : '';
+      if (Object.keys(lp).some((k) => this.fixed.has(`${t.layer.name}/${k}`))) extra += ', fixed';
       lines.push(`  ${t.layer.name.padEnd(width)}  ${t.layer.type.padEnd(15)} [${t.shape.map((d) => d ?? 'T').join('×')}]  ${count} params${extra}`);
     }
-    lines.push(`  ${this.nParams} parameters${this.yStats ? ', targets standardized' : ''}`);
+    const fixed = [...this.fixed].reduce((a, k) => a + this.params[k].data.length, 0);
+    lines.push(`  ${this.nParams} parameters${fixed ? ` (${fixed} fixed)` : ''}${this.yStats ? ', targets standardized' : ''}`);
     return lines.join('\n');
   }
 

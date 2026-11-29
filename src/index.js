@@ -25,6 +25,8 @@ export { dropout, concreteDropout } from './layers/dropout.js';
 export { gru, lstm, bidirectional } from './layers/recurrent.js';
 export { layerNorm, embedding } from './layers/normalization.js';
 export { multiHeadAttention, transformerEncoder, positionalEncoding, globalPool } from './layers/attention.js';
+export { conv1d, maxPool1d, avgPool1d } from './layers/convolution.js';
+export { fourierFeatures } from './layers/fourier.js';
 export { Model, model } from './model.js';
 export { fromJSON, registerLambda, registerLayer } from './serialize.js';
 export { sequential } from './sequential.js';
@@ -42,6 +44,8 @@ import { dropout, concreteDropout } from './layers/dropout.js';
 import { gru, lstm, bidirectional } from './layers/recurrent.js';
 import { layerNorm, embedding } from './layers/normalization.js';
 import { multiHeadAttention, transformerEncoder, positionalEncoding, globalPool } from './layers/attention.js';
+import { conv1d, maxPool1d, avgPool1d } from './layers/convolution.js';
+import { fourierFeatures } from './layers/fourier.js';
 import { Model, model } from './model.js';
 import { fromJSON, registerLambda, registerLayer } from './serialize.js';
 import { sequential } from './sequential.js';
@@ -55,6 +59,6 @@ import * as grad from '@tangent.to/grad';
 
 export default {
   version, Tensor, Layer, input, dense, activations, concat, slice, add, lambda, flatten, dropout, concreteDropout, gru, lstm, bidirectional, layerNorm, embedding,
-  multiHeadAttention, transformerEncoder, positionalEncoding, globalPool,
+  multiHeadAttention, transformerEncoder, positionalEncoding, globalPool, conv1d, maxPool1d, avgPool1d, fourierFeatures,
   Model, model, sequential, fromJSON, registerLambda, registerLayer, registerLoss, ensemble, fitMany, checkGradients, losses, callbacks, grad,
 };

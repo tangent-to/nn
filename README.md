@@ -44,6 +44,23 @@ const copy = nn.fromJSON(JSON.parse(JSON.stringify(model))); // predicts the sam
   `embedding(vocabulary, dim)`.
 - `multiHeadAttention(heads)`, `transformerEncoder({ heads, ffDim })`,
   `positionalEncoding()`, `globalPool()`.
+- `conv1d(filters, kernelSize, { stride, padding, dilation, activation })`
+  (`'valid'` or `'same'`), `maxPool1d(size, { stride })`, `avgPool1d(size, { stride })`:
+  PyTorch's, over the steps of a sequence. Sequences of any length take `'same'`.
+- `fourierFeatures(m, { scale, learnable, seed })`: `[cos 2πxB, sin 2πxB]`, `B`
+  from `N(0, scale²)`, saved, and fixed unless `learnable`.
+
+```js
+const model = nn.sequential([
+  nn.input([200, 1]),                      // a spectrum: each row 200 numbers
+  nn.conv1d(8, 7, { activation: 'relu' }),
+  nn.maxPool1d(2),
+  nn.conv1d(16, 5, { dilation: 2, activation: 'relu' }),
+  nn.globalPool(),
+  nn.dense(1),
+], { seed: 1 });
+await model.fit(spectra, y, { epochs: 100 });
+```
 
 A layer applied twice shares its weights. `nn.sequential([nn.input(4),
 nn.dense(16), nn.dense(1)], options)` builds the same model as the functional
@@ -209,8 +226,8 @@ checks Vite and webpack.
 
 ## Limits
 
-- Dense, recurrent and transformer-encoder networks only: no convolutions,
-  causal attention or stateful recurrent layers.
+- Dense, recurrent, 1D convolutional and transformer-encoder networks only: no
+  2D convolutions, causal attention or stateful recurrent layers.
 - float64 on the CPU, no GPU: for small models on scientific data.
 - Monte Carlo dropout intervals are not calibrated; calibrate on held-out
   residuals, or use `ensemble`.

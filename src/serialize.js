@@ -11,6 +11,8 @@ import { ConcreteDropout, Dropout } from './layers/dropout.js';
 import { Bidirectional, Recurrent } from './layers/recurrent.js';
 import { Embedding, LayerNorm } from './layers/normalization.js';
 import { GlobalPool, MultiHeadAttention, PositionalEncoding, TransformerEncoder } from './layers/attention.js';
+import { Conv1d, Pool1d } from './layers/convolution.js';
+import { FourierFeatures } from './layers/fourier.js';
 import { Model } from './model.js';
 import { lossByName } from './losses.js';
 
@@ -18,7 +20,7 @@ const lambdas = new Map();
 const customLayers = new Map();
 /** Layer types fromJSON rebuilds without registration (a lambda still needs its function). */
 export const BUILT_IN_LAYERS = new Set(['dense', 'concat', 'slice', 'add', 'flatten', 'dropout', 'concreteDropout', 'gru', 'lstm', 'lambda', 'layerNorm', 'embedding', 'bidirectional',
-  'multiHeadAttention', 'transformerEncoder', 'positionalEncoding', 'globalPool']);
+  'multiHeadAttention', 'transformerEncoder', 'positionalEncoding', 'globalPool', 'conv1d', 'maxPool1d', 'avgPool1d', 'fourierFeatures']);
 
 /**
  * Register a custom layer type so a model using it can reload: `fromConfig`
@@ -59,6 +61,10 @@ function buildLayer(j) {
     case 'positionalEncoding': return new PositionalEncoding(c);
     case 'globalPool': return new GlobalPool(c);
     case 'embedding': return new Embedding(c.vocabulary, c.dim, c);
+    case 'conv1d': return new Conv1d(c.filters, c.kernelSize, c);
+    case 'maxPool1d': return new Pool1d('max', c.size, c);
+    case 'avgPool1d': return new Pool1d('avg', c.size, c);
+    case 'fourierFeatures': return new FourierFeatures(c.m, c);
     case 'lambda': {
       const fn = lambdas.get(c.fnName);
       if (!fn) throw new Error(`fromJSON: the lambda layer "${j.name}" needs its function "${c.fnName}" registered with nn.registerLambda first`);
