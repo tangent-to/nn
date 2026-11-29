@@ -73,6 +73,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of the `X` tensor.
 
 ### Fixed
+- A dense or conv1d layer with a function as its activation saved without
+  it, and reloaded (or trained in a worker) as linear. The function is now
+  saved by the name `registerLambda` gave it, and `toJSON` refuses an
+  unregistered one.
+- `fit` with both `validationSplit` and `validationData` held the split rows
+  out of training and validated on `validationData`: it now refuses the pair.
+  `metrics` without validation rows filled the history with `undefined`: also
+  refused.
 - `ensemble` shared one `earlyStopping` or `modelCheckpoint` across members;
   each member now gets its own.
 - A lambda layer saved its function's `name`, which minifiers rename; it now

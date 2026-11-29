@@ -71,8 +71,9 @@ export class Dense extends Layer {
  * @param {number} units - output features
  * @param {Object} [config]
  * @param {'linear'|'relu'|'tanh'|'sigmoid'|'softplus'|'elu'|'gelu'|'softmax'|((z: import('@tangent.to/grad').Var) => import('@tangent.to/grad').Var)} [config.activation='linear'] -
- *   a name from `activations`, or a function of the Var in grad ops (not
- *   saved by `toJSON`: for a model you save, follow a linear layer with `lambda`)
+ *   a name from `activations`, or a function of the Var in grad ops; a model
+ *   with one saves (and trains in workers) once it is registered with
+ *   `registerLambda`
  * @param {boolean} [config.useBias=true]
  * @param {'glorot'|'he'} [config.init] - `'he'` with relu, `'glorot'` otherwise
  * @param {string} [config.name] - the layer's name in `summary` and the saved

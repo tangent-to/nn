@@ -45,6 +45,21 @@ describe('toJSON / fromJSON', () => {
     expect(nn.fromJSON(json).predict(X.slice(0, 2))).toEqual(m.predict(X.slice(0, 2)));
   });
 
+  it('a function activation saves by its registered name, and refuses to save without one', () => {
+    const x = nn.input(3);
+    const softsign = (v) => nn.grad.div(v, nn.grad.add(1, nn.grad.sqrt(nn.grad.square(v))));
+    const m = nn.model(x, nn.dense(1)(nn.dense(4, { activation: softsign })(x)), { seed: 1 });
+    expect(() => JSON.stringify(m)).toThrow(/activation is a function.*nn.registerLambda/);
+    nn.registerLambda('softsign', softsign);
+    const json = JSON.parse(JSON.stringify(m));
+    expect(json.format).toBe('nn/2');
+    expect(json.layers.find((l) => l.type === 'dense').config.activation).toEqual({ lambda: 'softsign' });
+    expect(nn.fromJSON(json).predict(X.slice(0, 3))).toEqual(m.predict(X.slice(0, 3)));
+    const unknown = structuredClone(json);
+    unknown.layers.find((l) => l.type === 'dense').config.activation = { lambda: 'nope' };
+    expect(() => nn.fromJSON(unknown)).toThrow(/activation "nope" registered with nn.registerLambda/);
+  });
+
   it('a custom loss must be passed back in', () => {
     const x = nn.input(3);
     const custom = Object.assign((yp, yt, w) => nn.losses.mse(yp, yt, w), { head: 'mean', outputs: (m) => m });

@@ -114,6 +114,13 @@ describe('evaluate', () => {
     const h = m.fitSync(X.slice(0, 40), y.slice(0, 40), { epochs: 1, validationData: [X.slice(40), y.slice(40)], metrics: { mae } });
     expect(h.mae[0]).toBe(m.evaluate(X.slice(40), y.slice(40), { metrics: { mae } }).mae);
   });
+
+  it('fit refuses metrics without validation rows, and a split with validationData', () => {
+    const m = nn.sequential([nn.input(3), nn.dense(1)], { seed: 2 });
+    const mae = (a, b) => a.reduce((t, v, i) => t + Math.abs(v - b[i]), 0) / a.length;
+    expect(() => m.fitSync(X, y, { epochs: 1, metrics: { mae } })).toThrow(/metrics are computed on validation rows/);
+    expect(() => m.fitSync(X, y, { epochs: 1, validationSplit: 0.2, validationData: [X, y] })).toThrow(/both given/);
+  });
 });
 
 describe('training checkpoints', () => {

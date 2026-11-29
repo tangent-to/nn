@@ -166,7 +166,8 @@ export class Pool1d extends Layer {
  * @param {'valid'|'same'} [config.padding='valid']
  * @param {number} [config.dilation=1] - steps between a window's taps
  * @param {'linear'|'relu'|'tanh'|'sigmoid'|'softplus'|'elu'|'gelu'|'softmax'|((z: import('@tangent.to/grad').Var) => import('@tangent.to/grad').Var)} [config.activation='linear'] -
- *   a name, or a function of the Var (not saved by `toJSON`, as for `dense`)
+ *   a name, or a function of the Var, registered with `registerLambda` to
+ *   save, as for `dense`
  * @param {boolean} [config.useBias=true]
  * @param {'glorot'|'he'} [config.init] - `'he'` with relu, `'glorot'` otherwise
  * @param {string} [config.name]

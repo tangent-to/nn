@@ -53,8 +53,20 @@ export function registerLambda(name, fn) {
   LAMBDA_NAMES.set(fn, name);
 }
 
+/** A config with its registered functions (saved as `{ lambda: name }`) put back. */
+function withFunctions(j) {
+  const c = { ...j.config };
+  for (const [k, v] of Object.entries(c)) {
+    if (!v || typeof v !== 'object' || typeof v.lambda !== 'string' || Object.keys(v).length !== 1) continue;
+    const fn = lambdas.get(v.lambda);
+    if (!fn) throw new Error(`fromJSON: layer "${j.name}" needs its ${k} "${v.lambda}" registered with nn.registerLambda first`);
+    c[k] = fn;
+  }
+  return c;
+}
+
 function buildLayer(j) {
-  const c = j.config;
+  const c = withFunctions(j);
   switch (j.type) {
     case 'dense': return new Dense(c.units, c);
     case 'concat': return new Concat(c);

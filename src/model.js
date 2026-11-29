@@ -9,6 +9,7 @@ import { createRng } from '@tangent.to/proba';
 import { Layer, Tensor, shapeText } from './graph.js';
 import { fit as runFit, fitSync as runFitSync, drawStochastic } from './fit.js';
 import { NN1_LOSSES, lossByName, mse, savedLossArgs } from './losses.js';
+import { LAMBDA_NAMES } from './layers/structural.js';
 
 /** Rows as a tensor `{ data, shape: [n, d] }`, checking rectangularity. */
 export function rowsTensor(X, d, what) {
@@ -348,7 +349,7 @@ export class Model {
    * @param {number} [options.validationSplit=0] - the fraction of rows held
    *   out for validation, picked at random
    * @param {[number[]|number[][]|number[][][], number[]|number[][]|number[][][], number[]?]} [options.validationData] -
-   *   `[X, y]` or `[X, y, sampleWeight]` to validate on, in place of a split
+   *   `[X, y]` or `[X, y, sampleWeight]` to validate on, in place of a split (not both)
    * @param {Object<string, (yTrue: any[], yPred: any[]) => number>} [options.metrics] -
    *   computed each epoch on the validation rows (so with `validationSplit`
    *   or `validationData`), on the targets' scale, and logged under their
@@ -848,8 +849,22 @@ export class Model {
     const tensors = [...this.tensors].sort((a, b) => a.id - b.id);
     const layerIndex = new Map(this.layers.map((l, i) => [l, i]));
     const tensorIndex = new Map(tensors.map((t, i) => [t, i]));
+    // A function in a config (a dense layer's activation) is saved by the
+    // name it was registered under, as a lambda layer's is.
+    let savedFunctions = false;
     const layerJSON = (l) => {
-      const j = { type: l.type, name: l.name, config: { ...l.config, name: l.name } };
+      const config = { ...l.config, name: l.name };
+      for (const [k, v] of Object.entries(config)) {
+        if (typeof v !== 'function') continue;
+        const name = LAMBDA_NAMES.get(v);
+        if (!name) {
+          throw new Error(`toJSON: layer ${l.name}'s ${k} is a function, which JSON cannot hold. Register it with `
+            + `nn.registerLambda(name, fn) so it is saved by name, or use one of the named ${k}s`);
+        }
+        config[k] = { lambda: name };
+        savedFunctions = true;
+      }
+      const j = { type: l.type, name: l.name, config };
       if (l.type === 'concreteDropout' || l.type === 'bidirectional') j.inner = layerJSON(l.inner);
       return j;
     };
@@ -857,14 +872,15 @@ export class Model {
     // nn/2 only for a model they could not rebuild.
     // A loss's arguments (huber's delta) are nn/2: nn 0.1 would reload the default.
     const lossArgs = this.loss.lossName ? savedLossArgs(this.loss) : null;
-    const v2 = tensors.some((t) => t.shape.length !== 1) || this.layers.some((l) => !NN1_TYPES.has(l.type)) ||
+    const layers = this.layers.map(layerJSON);
+    const v2 = savedFunctions || tensors.some((t) => t.shape.length !== 1) || this.layers.some((l) => !NN1_TYPES.has(l.type)) ||
       (this.loss.lossName && !NN1_LOSSES.has(this.loss.lossName)) || lossArgs !== null;
     return {
       format: v2 ? 'nn/2' : 'nn/1',
       name: this.name,
       seed: this.seed,
       options: { loss: this.loss.lossName ?? null, ...(lossArgs ? { lossArgs } : {}), normalizeY: this.options.normalizeY },
-      layers: this.layers.map(layerJSON),
+      layers,
       tensors: tensors.map((t) => ({ shape: t.shape, layer: t.layer ? layerIndex.get(t.layer) : null, inputs: t.inputs.map((i) => tensorIndex.get(i)) })),
       output: tensorIndex.get(this.output),
       params: Object.fromEntries(Object.entries(this.params).map(([k, v]) => [k, { data: Array.from(v.data), shape: v.shape }])),

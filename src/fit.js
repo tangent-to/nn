@@ -285,6 +285,7 @@ export function* epochs(model, X, y, options = {}) {
     trainIdx = resumed.split.train.slice();
     valIdx = resumed.split.val.slice();
   } else if (validationSplit > 0) {
+    if (validationData) throw new Error('fit: validationSplit and validationData both given; give one');
     shuffle(trainIdx, rng);
     const nv = Math.max(1, Math.round(validationSplit * n));
     valIdx = trainIdx.slice(0, nv);
@@ -343,6 +344,9 @@ export function* epochs(model, X, y, options = {}) {
   const history = resumed ? fromPlain(resumed.history) : { loss: [], epochs: 0, stopped: null };
   // A worker's metrics are the calling thread's functions: their names come along.
   const metricNames = metrics[RELAY] !== undefined ? metrics.names : Object.keys(metrics);
+  if (metricNames.length && !valFeed) {
+    throw new Error('fit: metrics are computed on validation rows; give validationSplit or validationData (with rows of weight > 0)');
+  }
   if (!resumed) {
     if (valFeed) history.valLoss = [];
     for (const k of metricNames) history[k] = [];
