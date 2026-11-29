@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Type definitions, generated from the JSDoc.
+- `help(name)` returns an export's documentation, for notebooks and coding
+  assistants; `llms.txt` and `llms-full.txt` ship with the package.
 - Sequences: `nn.input([steps, features])`, `steps` may be `null`. `fit`,
   `predict`, `evaluate` and `checkGradients` take each row as an array of steps.
   Unequal lengths are padded and masked; a sequence predicts the same alone as in a batch.

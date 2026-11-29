@@ -1,13 +1,15 @@
 {
   "name": "@tangent/nn",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "exports": "./src/index.js",
   "publish": {
     "include": [
       "src/**/*.js",
       "README.md",
       "LICENSE",
-      "CHANGELOG.md"
+      "CHANGELOG.md",
+      "llms.txt",
+      "llms-full.txt"
     ],
     "exclude": [
       "**/*.test.js"
