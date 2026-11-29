@@ -50,6 +50,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   modules (a default export receives `{ nn, grad }`) or `createWorker` with
   `nn.serveWorker()`. Vite and webpack build nn's worker without options
   (`npm run test:bundlers`).
+- `fit(X, y, { workers })`: one model trained data-parallel, each batch's gradient
+  computed by workers on shards of its rows; not in `fitSync` or with L-BFGS.
 - `ensemble` takes `workers`, `setup` and `createWorker`, and `fit` as a
   function of the member's index.
 - `nn.grad`: the grad nn computes with, for custom layers and losses.
@@ -87,6 +89,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the batch's gradient is the sum of each sequence's.
 - Six deliberate attention mutations each fail tests.
 - Models saved by nn 0.1.2 reload with the same predictions.
+- A data-parallel fit is reproducible bit for bit and within 3e-16 of one thread
+  (dense, GRU, dropout, cross-entropy with weights) after five epochs.
 - A resumed run matches the uninterrupted one for Adam, L-BFGS and a GRU on
   ragged sequences; leaving out any piece of the saved state fails a test.
 

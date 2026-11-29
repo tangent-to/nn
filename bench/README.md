@@ -119,14 +119,13 @@ passes used only for an instant.
 4. **Workers.** Independent fits (ensembles, cross-validation folds): done
    in nn 0.2, `fitMany`. Four fits of a 20-64-64-1 network on 2000 rows took
    2.9 s one after another, 1.6 s in two workers and 1.4 s in four (Node;
-   Deno 2.7, 1.3 and 1.0 s), with the same models. Still open: data-parallel training (a batch split across workers, the
-   gradients summed) is the largest speed lever left, up to the number of
-   cores. Summing per-worker gradients changes the order of the sums. The
-   result would be deterministic for a fixed number of workers, but not bit
-   for bit the one-thread result. It would need its own reference check,
-   and it is a project on its own in the browser. Workers for independent
-   fits (ensembles, cross-validation folds) have none of that cost and
-   could come first.
+   Deno 2.7, 1.3 and 1.0 s), with the same models. Data-parallel training of
+   one model (`fit` with `workers`): done in nn 0.2. `node bench/workers.mjs`
+   times it: with 2 and 4 workers, a GRU epoch (batch 32) went from 1.34 s
+   to 0.79 and 0.57 s, an LSTM from 1.69 to 0.99 and 0.72 s, the transformer
+   from 0.29 to 0.15 and 0.10 s. A batch is split, not a step, so every worker
+   still runs every op of the plan: the speedup stays below the core count.
+   Dense networks on small batches get slower (messages cost more than the batch).
 5. **WebAssembly SIMD kernels.** These are float64 (f64x2), so the exact
    checks stay. The products are two thirds of the recurrent time. A 2–3×
    faster kernel would take a GRU epoch down by about half. This needs a

@@ -13,6 +13,9 @@
  * built-in callbacks' state, an abort, a resume, and a model with a custom
  * layer, a lambda and a custom loss registered by a setup module.
  *
+ * Then data-parallel fits (`fit` with `workers: 2`): reproducible bit for
+ * bit, and within rounding of the same fit in this thread.
+ *
  * @returns {Promise<{ ok: boolean, report: string }>}
  */
 export async function check(nn, { grad, setup, register, createWorker } = {}) {
@@ -106,9 +109,48 @@ export async function check(nn, { grad, setup, register, createWorker } = {}) {
   if (state([there.again]) !== state([here.again]) || JSON.stringify([...there.resumed]) !== JSON.stringify([...here.resumed])) problems.push('resume');
   const stopped = here.histories.map((h) => h.stopped);
   if (stopped[3] !== 'the recorder stops at epoch 4' || stopped[4] !== 'aborted') problems.push(`stops (${stopped})`);
+  const shards = await dataParallel();
+  if (shards.problem) problems.push(shards.problem);
   const ok = problems.length === 0 && there.workers === 2;
   return {
     ok,
-    report: `${problems.length ? `DIFFERENT: ${problems.join(', ')}` : 'identical'} (${here.r.list.length} jobs${custom ? `, custom code by ${createWorker ? 'its own worker' : 'setup'}` : ''}, relayed callbacks, resume); fitted in ${there.workers} workers`,
+    report: `${problems.length ? `DIFFERENT: ${problems.join(', ')}` : 'identical'} (${here.r.list.length} jobs${custom ? `, custom code by ${createWorker ? 'its own worker' : 'setup'}` : ''}, relayed callbacks, resume); fitted in ${there.workers} workers; ` +
+      `data-parallel fit of ${shards.models} models in 2 workers reproducible, within ${shards.worst.toExponential(1)} of one thread`,
   };
+
+  /** One model per case fitted with workers: 2, twice, and in this thread. */
+  async function dataParallel() {
+    const cases = [
+      () => [nn.sequential([nn.input(3), nn.dense(8, { activation: 'tanh' }), nn.dropout(0.2), nn.dense(1)], { seed: 11, normalizeY: true }), X, y],
+      () => [nn.sequential([nn.input([null, 2]), nn.gru(5), nn.dense(1)], { seed: 12 }), seqs, ySeq],
+    ];
+    if (custom) {
+      cases.push(() => [nn.sequential([nn.input(3), new custom.Scale({ init: 0.5 }), nn.lambda(custom.double), nn.dense(4, { activation: 'tanh' }), nn.dense(1)], { seed: 13, loss: 'quartic' }), X, y]);
+    }
+    const options = { epochs: 3, batchSize: 16, learningRate: 0.01 };
+    let worst = 0;
+    for (const make of cases) {
+      const [one, Xc, yc] = make();
+      await one.fit(Xc, yc, options);
+      const runs = [];
+      for (let r = 0; r < 2; r++) {
+        const [m] = make();
+        const h = await m.fit(Xc, yc, { ...options, workers: 2, setup, createWorker });
+        if (h.workers !== 2) return { problem: `data-parallel fit ran in ${h.workers} workers` };
+        runs.push(m);
+      }
+      if (state([{ model: runs[0] }]) !== state([{ model: runs[1] }])) return { problem: 'data-parallel fit not reproducible' };
+      const A = runs[0].getParams(), B = one.getParams();
+      let d = 0, big = 0;
+      for (const k of Object.keys(B)) {
+        for (let i = 0; i < B[k].data.length; i++) {
+          d = Math.max(d, Math.abs(A[k].data[i] - B[k].data[i]));
+          big = Math.max(big, Math.abs(B[k].data[i]));
+        }
+      }
+      worst = Math.max(worst, d / big);
+      if (!(d / big < 1e-13)) return { problem: `data-parallel fit ${d / big} away from one thread` };
+    }
+    return { models: cases.length, worst };
+  }
 }

@@ -37,7 +37,7 @@
 
 import * as grad from '@tangent.to/grad';
 import { BUILT_IN_CALLBACK, STATELESS_CALLBACK, earlyStopping, modelCheckpoint } from './callbacks.js';
-import { RELAY, RELAY_TO } from './fit.js';
+import { RELAY, RELAY_TO, gatherBatch } from './fit.js';
 import * as nnModule from './index.js';
 import { BUILT_IN_LAYERS, fromJSON } from './serialize.js';
 
@@ -47,6 +47,9 @@ const isNode = !isDeno && typeof globalThis.process !== 'undefined' && globalThi
 // inlined nn into an application's chunk, that runs the application too, and
 // a fitMany at its top level must not start workers of its own from there.
 const IN_FIT_WORKER = Symbol.for('@tangent.to/nn.fitWorker');
+// On a fit job's options in a fitMany worker: that fit, not code an import
+// ran, may start workers of its own (`fit`'s `workers`).
+const NESTED = Symbol.for('@tangent.to/nn.nestedWorkers');
 // A specifier in a variable, so bundlers for the browser leave it alone.
 const WORKER_THREADS = 'node:worker_threads';
 const REBUILD = { earlyStopping, modelCheckpoint };
@@ -225,16 +228,26 @@ export async function serveWorker() {
   let listen;
   if (isNode) {
     const { parentPort } = await import(/* webpackIgnore: true */ /* @vite-ignore */ WORKER_THREADS);
-    post = (m) => parentPort.postMessage(m);
+    post = (m, transfer) => parentPort.postMessage(m, transfer);
     listen = (f) => parentPort.on('message', f);
   } else {
-    post = (m) => globalThis.postMessage(m);
+    post = (m, transfer) => globalThis.postMessage(m, transfer);
     listen = (f) => globalThis.addEventListener('message', (e) => f(e.data));
   }
   const waiting = new Map();
   const aborts = new Map();
   let seq = 0;
+  let shard = null;
   listen(async (msg) => {
+    if (msg.shard !== undefined) {
+      try {
+        if (msg.shard === 'start') shard = startShard(msg);
+        else post(...stepShard(shard, msg));
+      } catch (e) {
+        post({ shard: 'error', error: e?.stack || String(e) });
+      }
+      return;
+    }
     if (msg.setup !== undefined) {
       try {
         await loadSetup(msg.setup);
@@ -262,7 +275,7 @@ export async function serveWorker() {
         waiting.set(n, resolve);
         post({ id, seq: n, ask: request });
       });
-      const options = decodeOptions(job.options, ask, abort);
+      const options = { ...decodeOptions(job.options, ask, abort), [NESTED]: true };
       const model = fromJSON(job.model);
       // fromJSON leaves the generator where building the model leaves it; the
       // model may have drawn since (an earlier fit, Monte Carlo predictions).
@@ -277,6 +290,28 @@ export async function serveWorker() {
     }
   });
   post({ ready: true });
+
+  /** A shard worker's model, compiled objective and training rows, for the whole fit. */
+  function startShard({ model: json, feed, constants }) {
+    const model = fromJSON(json);
+    const state = { model, step: model.compiled('train'), feed, constants };
+    post({ shard: 'started' });
+    return state;
+  }
+}
+
+/**
+ * One shard of a batch: the objective and its gradient on rows `rows` of the
+ * training feed, with the calling thread's noise and parameters. The
+ * gradient's arrays are the plan's copies, fresh each call, so they are
+ * transferred, not copied. @returns {[Object, ArrayBuffer[]]} the reply and what it transfers
+ */
+function stepShard({ model, step, feed, constants }, { params, rows, noise }) {
+  for (const [k, v] of Object.entries(params)) model.params[k].data.set(v);
+  const { value, gradient } = step(model.params, { ...gatherBatch(feed, rows), ...noise, ...constants });
+  const out = {};
+  for (const k of Object.keys(params)) out[k] = gradient[k].data;
+  return [{ shard: 'done', value, gradient: out }, Object.values(out).map((g) => g.buffer)];
 }
 
 /**
@@ -308,7 +343,7 @@ function answer(job, request) {
 function cannotCross(model, options, hasCode) {
   const json = model.toJSON();
   if (!hasCode) {
-    const advice = ': register it in a setup module (fitMany\'s setup option) or a worker of your own (createWorker)';
+    const advice = ': register it in a setup module (the setup option) or a worker of your own (createWorker)';
     if (json.options.loss === null) return `the model has an unregistered custom loss${advice}, with nn.registerLoss`;
     const types = [];
     const walk = (l) => {
@@ -531,4 +566,83 @@ async function runPool(how, setup, size, groups, jobs, histories) {
     for (const w of pool) w.terminate?.();
     for (const f of unlisten) f();
   }
+}
+
+/**
+ * How many workers a data-parallel `fit` uses: 1 for none asked (the
+ * one-thread loop), 0 when more were asked but none can start here (no
+ * workers in this environment, or code an import ran inside an nn worker),
+ * which fits in this thread too.
+ * @private
+ */
+export function shardWorkers(options) {
+  const { workers = 1, createWorker } = options;
+  if (workers !== 'auto' && !(Number.isInteger(workers) && workers >= 1)) throw new Error(`fit: workers must be a positive integer or 'auto', got ${workers}`);
+  if (createWorker !== undefined && typeof createWorker !== 'function') throw new Error('fit: createWorker must be a function that starts a worker');
+  const count = workers === 'auto' ? cores() : workers;
+  if (count <= 1) return 1;
+  if ((!createWorker && !canSpawn()) || (globalThis[IN_FIT_WORKER] && !options[NESTED])) return 0;
+  return count;
+}
+
+/**
+ * Start `count` workers for a data-parallel fit, each holding the model, its
+ * compiled objective and the training feed for the whole fit. `step(parts,
+ * params)` sends part `s` (`{ rows, noise }`) to worker `s` with the current
+ * parameters, and resolves with the `{ value, gradient }` of each part, in
+ * the parts' order; `terminate()` stops them all.
+ * @private
+ */
+export async function startShards(model, feed, constants, count, { setup = [], workerModule, createWorker }) {
+  const modules = (Array.isArray(setup) ? setup : [setup]).map(String);
+  const why = cannotCross(model, {}, modules.length > 0 || Boolean(createWorker));
+  if (why) throw new Error(`fit: the batches cannot be sharded over workers: ${why}`);
+  const how = { entry: String(workerModule ?? import.meta.url), chosen: workerModule !== undefined, createWorker };
+  const json = model.toJSON();
+  const pool = [];
+  /** A worker that answers one request at a time. */
+  const start = async (_, i) => {
+    const w = { current: null, failure: null };
+    const settle = (fn, v) => {
+      const c = w.current;
+      w.current = null;
+      c?.[fn](v);
+    };
+    const handle = await spawn(how, (msg) => {
+      if (msg.failed) return settle('reject', new Error(`fit: a setup module failed in a worker:\n${msg.failed}`));
+      if (msg.shard === 'error') return settle('reject', new Error(`fit: a worker failed on its shard of the batch:\n${msg.error}`));
+      settle('resolve', msg);
+    }, (e) => {
+      w.failure = new Error(`fit: a worker failed (${e.message})`);
+      settle('reject', w.failure);
+    }).catch((e) => {
+      throw new Error(`fit: a worker failed to start (${e.message}). An application whose bundler does not build ` +
+        'nn\'s worker can start its own with createWorker (see fitMany).');
+    });
+    w.terminate = handle.terminate;
+    w.request = (msg) => new Promise((resolve, reject) => {
+      if (w.failure) return reject(w.failure);
+      w.current = { resolve, reject };
+      handle.post(msg);
+    });
+    pool[i] = w;
+    await w.request({ setup: modules });
+    await w.request({ shard: 'start', model: json, feed, constants });
+  };
+  const terminate = () => {
+    for (const w of pool) w?.terminate();
+    pool.length = 0;
+  };
+  // Every start settled before any failure is reported, so that none is left running.
+  const started = await Promise.allSettled(Array.from({ length: count }, start));
+  const failed = started.find((r) => r.status === 'rejected');
+  if (failed) {
+    terminate();
+    throw failed.reason;
+  }
+  return {
+    count,
+    step: (parts, params) => Promise.all(parts.map((p, s) => pool[s].request({ shard: 'step', params, rows: p.rows, noise: p.noise }))),
+    terminate,
+  };
 }

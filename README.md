@@ -178,6 +178,14 @@ const histories = await nn.fitMany(jobs, { workers: 'auto' });
 const { members, predict } = await nn.ensemble(template, X, y, { members: 5, workers: 5 });
 ```
 
+One model trains in parallel with `fit(X, y, { workers: 4 })`: each batch's
+gradient is computed by the workers on shards of its rows and summed here,
+where the loop, callbacks and updates stay. The result is reproducible for a
+given number of workers and differs from one thread by rounding only. It pays
+when a batch takes milliseconds: 1.6–3× with 2–4 workers for the GRU, LSTM and
+transformer of `bench/` on a 4-core laptop, while a small dense network gets slower.
+It takes `setup` and `createWorker` as below; `fitSync` and L-BFGS refuse it.
+
 Callbacks, `onEpochEnd`, metrics and `onCheckpoint` run in the calling
 thread, so they can draw progress; what they change goes back to the worker.
 Jobs that share a model, a callback, an `onEpochEnd` or an `onCheckpoint` fit

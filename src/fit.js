@@ -12,6 +12,7 @@
  */
 
 import { adamStep, gradientStep, lbfgs, momentumStep, rmspropStep } from '@tangent.to/opt';
+import { shardWorkers, startShards } from './parallel.js';
 
 const STEPS = { adam: adamStep, sgd: gradientStep, momentum: momentumStep, rmsprop: rmspropStep };
 const CHECKPOINT = 'nn-checkpoint/1';
@@ -57,6 +58,21 @@ function gatherInputs(inputs, idx) {
   return out;
 }
 
+/** The batch at rows `idx` of a training feed: its inputs, targets and weights. @private */
+export function gatherBatch(feed, idx) {
+  return { ...gatherInputs(feed, idx), y: gather(feed.y, idx), w: gather(feed.w, idx) };
+}
+
+/** Rows `a` to `e` of every tensor of a feed. */
+function sliceRows(feed, a, e) {
+  const out = {};
+  for (const [k, t] of Object.entries(feed)) {
+    const d = t.data.length / t.shape[0];
+    out[k] = { data: t.data.slice(a * d, e * d), shape: [e - a, ...t.shape.slice(1)] };
+  }
+  return out;
+}
+
 function shuffle(idx, rng) {
   for (let i = idx.length - 1; i > 0; i--) {
     const j = Math.floor(rng.float() * (i + 1));
@@ -84,21 +100,35 @@ const yieldToEventLoop = () => new Promise((resolve) => setTimeout(resolve, 0));
  */
 export async function fit(model, X, y, options = {}) {
   const run = epochs(model, X, y, options);
-  let step = run.next();
-  while (!step.done) {
-    if (step.value?.relay) {
-      // A worker's stand-in for a function of the calling thread: ask it.
-      step = run.next(await options[RELAY_TO](step.value.relay));
-      continue;
+  let pool = null;
+  try {
+    let step = run.next();
+    while (!step.done) {
+      const v = step.value;
+      if (v?.relay) {
+        // A worker's stand-in for a function of the calling thread: ask it.
+        step = run.next(await options[RELAY_TO](v.relay));
+        continue;
+      }
+      if (v?.shards) {
+        // Data-parallel: start the workers once, then a batch's shards on each step.
+        const { start, parts, params } = v.shards;
+        if (start) pool = await startShards(model, start.feed, start.constants, start.count, options);
+        step = run.next(start ? undefined : await pool.step(parts, params));
+        continue;
+      }
+      await yieldToEventLoop();
+      step = run.next();
     }
-    await yieldToEventLoop();
-    step = run.next();
+    return step.value;
+  } finally {
+    pool?.terminate();
   }
-  return step.value;
 }
 
 /** Train without yielding: the same loop, the same history, blocking. */
 export function fitSync(model, X, y, options = {}) {
+  if (shardWorkers(options) !== 1) throw new Error('fitSync: workers need fit, which waits for them; use fit, or leave workers out');
   const run = epochs(model, X, y, options);
   let step = run.next();
   while (!step.done) {
@@ -213,6 +243,12 @@ function nonFinite(loss, epoch) {
  * @param {number} [options.checkpointEvery=1] - epochs between checkpoints; the last epoch always has one
  * @param {Object} [options.resume] - a checkpoint to continue from, with the same data, optimizer,
  *   batch size and callbacks; `epochs` is the total, counted from the start of the first run
+ * @param {number|'auto'} [options.workers=1] - data-parallel: each batch's gradient computed by this
+ *   many workers on contiguous shards of its rows, summed here; the loop, the callbacks and the
+ *   updates stay in this thread. Only `fit`, not `fitSync`, and not L-BFGS. 'auto' is the cores but one.
+ * @param {string|URL|Array<string|URL>} [options.setup] - with workers: modules every worker imports (see fitMany)
+ * @param {() => (Worker|Promise<Worker>)} [options.createWorker] - with workers: starts one worker (see fitMany)
+ * @param {string|URL} [options.workerModule] - with workers: the module a worker imports (see fitMany)
  * @returns {Generator<void|{ relay: Object }, { loss: number[], valLoss?: number[], epochs: number, stopped: string|null }>}
  */
 export function* epochs(model, X, y, options = {}) {
@@ -223,6 +259,11 @@ export function* epochs(model, X, y, options = {}) {
     onCheckpoint, checkpointEvery = 1, resume,
   } = options;
   if (!(Number.isInteger(checkpointEvery) && checkpointEvery >= 1)) throw new Error('fit: checkpointEvery must be a positive integer');
+  const workerCount = shardWorkers(options);
+  if (workerCount !== 1 && optimizer === 'lbfgs') {
+    throw new Error('fit: L-BFGS does not take workers: opt\'s L-BFGS calls the objective synchronously, within its line ' +
+      'search, so its evaluations cannot wait for workers. Leave workers out, or train with adam.');
+  }
   const Xall = model.inputFeed(X, 'fit: X');
   const n = Xall.X.shape[0];
   const yRows = Array.isArray(y[0]) ? y : y.map((v) => [v]);
@@ -452,6 +493,53 @@ export function* epochs(model, X, y, options = {}) {
   const state = resumed ? fromPlain(resumed.optimizerState) : {};
   const order = resumed ? resumed.order.slice() : Array.from({ length: nTrain }, (_, i) => i);
   branchState = () => ({ order: order.slice(), optimizerState: toPlain(state) });
+  // Data-parallel: no more shards than a batch has rows; fewer than two is the loop above.
+  const shards = workerCount > 1 ? Math.min(workerCount, batchSize, nTrain) : 0;
+  if (workerCount !== 1) history.workers = shards > 1 ? shards : 0;
+  if (shards > 1) yield { shards: { start: { feed: trainFeed, constants: regFeed, count: shards } } };
+  /**
+   * A batch's objective and gradient from the workers. Shard `s`, contiguous
+   * rows of the batch, has its own weighted mean `L_s = Σ_s l w / W_s`; the
+   * batch's is `Σ_s W_s L_s / W` with `W = Σ_s W_s`, and so is its gradient,
+   * summed here in the shards' order. The masks and noise are drawn here for
+   * the whole batch, as in one thread, and each shard gets its rows of them.
+   */
+  function* sharded(idx, wBatch) {
+    const b = idx.length;
+    const noise = drawStochastic(model, b, rng, trainFeed.X.shape[1]);
+    const per = wBatch.data.length / b;
+    const parts = [];
+    for (let s = 0; s < shards; s++) {
+      const a = Math.floor((s * b) / shards);
+      const e = Math.floor(((s + 1) * b) / shards);
+      let weight = 0;
+      for (let k = a * per; k < e * per; k++) weight += wBatch.data[k];
+      // A shard without weight adds nothing to the batch's loss (its own mean is 0/0).
+      if (weight > 0) parts.push({ rows: Int32Array.from(idx.slice(a, e)), noise: sliceRows(noise, a, e), weight });
+    }
+    const params = {};
+    for (const k of Object.keys(model.params)) params[k] = model.params[k].data;
+    const results = yield { shards: { parts, params } };
+    let total = 0;
+    for (const p of parts) total += p.weight;
+    let value = 0;
+    const gradient = {};
+    for (const k of trained) gradient[k] = { data: new Float64Array(model.params[k].data.length), shape: model.params[k].shape.slice() };
+    results.forEach((r, s) => {
+      const c = parts[s].weight;
+      value += c * r.value;
+      for (const k of trained) {
+        const g = gradient[k].data;
+        const gs = r.gradient[k];
+        for (let i = 0; i < g.length; i++) g[i] += c * gs[i];
+      }
+    });
+    for (const k of trained) {
+      const g = gradient[k].data;
+      for (let i = 0; i < g.length; i++) g[i] /= total;
+    }
+    return { value: value / total, gradient };
+  }
   for (let epoch = resumed ? resumed.epoch : 0; epoch < epochs; epoch++) {
     if (doShuffle) shuffle(order, rng);
     let lossSum = 0;
@@ -462,14 +550,19 @@ export function* epochs(model, X, y, options = {}) {
       let batchWeight = 0;
       for (let k = 0; k < wBatch.data.length; k++) batchWeight += wBatch.data[k];
       if (!(batchWeight > 0)) continue;
-      const feed = {
-        ...gatherInputs(trainFeed, idx),
-        y: gather(trainFeed.y, idx),
-        w: wBatch,
-        ...drawStochastic(model, idx.length, rng, trainFeed.X.shape[1]),
-        ...regFeed,
-      };
-      const { value, gradient } = step(model.params, feed);
+      let value, gradient;
+      if (shards > 1) {
+        ({ value, gradient } = yield* sharded(idx, wBatch));
+      } else {
+        const feed = {
+          ...gatherInputs(trainFeed, idx),
+          y: gather(trainFeed.y, idx),
+          w: wBatch,
+          ...drawStochastic(model, idx.length, rng, trainFeed.X.shape[1]),
+          ...regFeed,
+        };
+        ({ value, gradient } = step(model.params, feed));
+      }
       if (!Number.isFinite(value)) throw nonFinite(value, epoch);
       for (const k of model.fixed) delete gradient[k];
       if (clipNorm) clip(gradient, clipNorm);
