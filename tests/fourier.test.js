@@ -117,7 +117,7 @@ describe('fourierFeatures in a model', () => {
     const plain = nn.sequential([nn.input(2), nn.dense(16, { activation: 'tanh' }), nn.dense(1)], { seed: 5 });
     await plain.fit(X, y, { optimizer: 'lbfgs', epochs: 200 });
     expect(m.evaluate(X, y)).toBeLessThan(0.2 * plain.evaluate(X, y));
-  });
+  }, 60000); // trains a model: 1 s alone, longer on a loaded machine
 
   it('checkGradients, B fixed and learned, on rows and on a sequence', () => {
     for (const learnable of [false, true]) {
